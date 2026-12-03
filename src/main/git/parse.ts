@@ -100,7 +100,8 @@ export function parseTags(out: string): TagInfo[] {
 export function parseRemotes(out: string): RemoteInfo[] {
   const map = new Map<string, RemoteInfo>()
   for (const line of out.split('\n')) {
-    const m = /^(\S+)\s+(\S+)\s+\((fetch|push)\)/.exec(line)
+    // URL 可以含空格（Windows 本地路径 C:/My Repo），不能用 \S+
+    const m = /^(\S+)\s+(.+?)\s+\((fetch|push)\)\s*$/.exec(line)
     if (!m) continue
     const r = map.get(m[1]) ?? { name: m[1], fetchUrl: '', pushUrl: '' }
     if (m[3] === 'fetch') r.fetchUrl = m[2]; else r.pushUrl = m[2]

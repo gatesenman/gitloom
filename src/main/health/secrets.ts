@@ -74,13 +74,20 @@ export function scanSecretsInDiff(diff: string, repo?: string): Finding[] {
   const out: Finding[] = []
   let file = ''
   let newLine = 0
+  // 文件头（--- / +++）只出现在第一个 @@ 之前；进入 hunk 后以 +/-/空格开头的都是内容行，
+  // 否则新增行 "++x"（raw: +++x）会被漏扫，删除行 "-- 注释"（raw: --- 注释）会让行号错位
+  let inHunk = false
   for (const raw of diff.split(/\r?\n/)) {
-    if (raw.startsWith('+++ b/')) { file = raw.slice(6).trim(); newLine = 0; continue }
-    if (raw.startsWith('+++ ')) { file = raw.slice(4).trim(); if (file.startsWith('b/')) file = file.slice(2); newLine = 0; continue }
+    if (raw.startsWith('diff --git ')) { inHunk = false; file = ''; newLine = 0; continue }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw)
-    if (hunk) { newLine = Number(hunk[1]); continue }
+    if (hunk) { inHunk = true; newLine = Number(hunk[1]); continue }
+    if (!inHunk) {
+      if (raw.startsWith('+++ b/')) { file = raw.slice(6).trim(); newLine = 0 }
+      else if (raw.startsWith('+++ ')) { file = raw.slice(4).trim(); if (file.startsWith('b/')) file = file.slice(2); newLine = 0 }
+      continue
+    }
     if (!file || file === '/dev/null') continue
-    if (raw.startsWith('+') && !raw.startsWith('+++')) {
+    if (raw.startsWith('+')) {
       const text = raw.slice(1)
       const hits = scanSecretsInText(file, text, repo)
       for (const h of hits) {
@@ -89,7 +96,7 @@ export function scanSecretsInDiff(diff: string, repo?: string): Finding[] {
         out.push(h)
       }
       newLine++
-    } else if (raw.startsWith('-') && !raw.startsWith('---')) {
+    } else if (raw.startsWith('-')) {
       /* deleted line — skip */
     } else if (!raw.startsWith('\\')) {
       newLine++

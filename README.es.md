@@ -33,6 +33,10 @@ Véase el README de ese directorio para la guía completa de funciones y desarro
 
 *Grafo de impacto de un commit (visualizar cambios)*
 
+![Vista de cambios: elige un archivo para comparar antes y después](docs/screenshots/03-diff-view.png)
+
+*Vista de cambios: elige un archivo para comparar antes y después*
+
 ## Funciones
 
 - Trabaje con varios repositorios Git locales: estado, confirmaciones, ramas, diferencias y flujos de trabajo habituales.

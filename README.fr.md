@@ -33,6 +33,10 @@ Voir le README de ce répertoire pour le guide complet des fonctions et du déve
 
 *Graphe d’impact d’un commit (visualiser les changements)*
 
+![Vue des changements : choisir un fichier pour comparer avant/après](docs/screenshots/03-diff-view.png)
+
+*Vue des changements : choisir un fichier pour comparer avant/après*
+
 ## Fonctionnalités
 
 - Travaillez avec plusieurs dépôts Git locaux : état, validations, branches, différences et flux de travail courants.

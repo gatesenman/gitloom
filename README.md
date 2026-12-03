@@ -33,6 +33,10 @@ See that directory's README for the full feature and development guide.
 
 *Change impact graph for a commit (visualize changes)*
 
+![Change view: choose a file to compare before and after](docs/screenshots/03-diff-view.png)
+
+*Change view: choose a file to compare before and after*
+
 ## Features
 
 - Work with multiple local Git repositories: status, commits, branches, diffs, and common workflows.

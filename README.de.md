@@ -33,6 +33,10 @@ Das vollständige Funktions- und Entwicklungsleitfaden steht im README dieses Ve
 
 *Auswirkungsgraph einer Commit-Änderung (Änderungen visualisieren)*
 
+![Änderungsansicht: Datei wählen, um Vorher/Nachher zu vergleichen](docs/screenshots/03-diff-view.png)
+
+*Änderungsansicht: Datei wählen, um Vorher/Nachher zu vergleichen*
+
 ## Funktionen
 
 - Arbeiten Sie mit mehreren lokalen Git-Repositories: Status, Commits, Zweige, Unterschiede und gängige Arbeitsabläufe.

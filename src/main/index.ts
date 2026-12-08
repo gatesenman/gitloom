@@ -1,3 +1,4 @@
+import { createRequire } from 'module';
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, Menu, Notification, safeStorage } from 'electron'
 import { TaskService } from './tasks/service'
 import { TEMPLATES } from './tasks/templates'
@@ -531,3 +532,24 @@ function initTasks() {
   void tasks.load().then(() => tasks.start())
 }
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
+
+/* gatesenman: version-check + online-update + copyright */
+try {
+  const __gsuRequire = createRequire(import.meta.url);
+  const __gsu = __gsuRequire("./gatesenmanUpdateBridge.cjs");
+  const __electron = __gsuRequire('electron');
+  const __pkg = __gsuRequire("../../package.json");
+  __gsu.registerGatesenmanUpdates({
+    app: __electron.app,
+    Menu: __electron.Menu,
+    dialog: __electron.dialog,
+    shell: __electron.shell,
+    ipcMain: __electron.ipcMain,
+    owner: 'gatesenman',
+    repo: "gitloom",
+    productName: __pkg.productName || __pkg.name || "gitloom",
+  });
+} catch (e) {
+  console.warn('[gatesenman-update] bridge failed', e);
+}
+

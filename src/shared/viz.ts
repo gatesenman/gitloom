@@ -10,6 +10,7 @@ export type DiffStatus = 'added' | 'removed' | 'modified' | 'moved' | 'unchanged
 
 export type VizScope =
   | { kind: 'working' }
+  | { kind: 'staged' }
   | { kind: 'commit'; sha: string }
   | { kind: 'range'; from: string; to: string }
   | { kind: 'refs'; base: string; head: string }
@@ -48,6 +49,8 @@ export interface GNode {
   members?: Member[]
   /** impact distance (0 = changed) */
   dist?: number
+  /** shortest import path from the selected changes, measured independently on each side */
+  impact?: { before?: number; after?: number }
   /** fan-in / size hint */
   weight?: number
   /** this node is a container (folder / layer / file group) */
@@ -112,7 +115,8 @@ export interface VizResult {
   afterRef: string
   beforeLabel: string
   afterLabel: string
-  /** stable key for AI caching: before sha + after sha (+ worktree content hash) + filter */
+  capturedAt?: number
+  /** stable key for AI caching and reading progress */
   key: string
   files: ChangedFile[]
   summary: VizSummary
@@ -228,4 +232,4 @@ export const VIZ_VIEWS: { id: VizViewId; label: string; icon: string; tip: strin
 ]
 
 export const scopeLabel = (s: VizScope): string =>
-  s.kind === 'working' ? '工作区改动' : s.kind === 'commit' ? `提交 ${s.sha.slice(0, 7)}` : s.kind === 'range' ? `${s.from.slice(0, 12)}..${s.to.slice(0, 12)}` : `${s.base} ↔ ${s.head}`
+  s.kind === 'working' ? '工作区改动' : s.kind === 'staged' ? '暂存区改动' : s.kind === 'commit' ? `提交 ${s.sha.slice(0, 7)}` : s.kind === 'range' ? `${s.from.slice(0, 12)}..${s.to.slice(0, 12)}` : `${s.base} ↔ ${s.head}`

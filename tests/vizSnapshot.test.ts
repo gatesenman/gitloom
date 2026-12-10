@@ -1,0 +1,126 @@
+import { spawnSync } from 'child_process'
+import { readFileSync, rmSync, writeFileSync } from 'fs'
+import { join } from 'path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { localDeps } from '../src/main/viz/local'
+import { VizService } from '../src/main/viz/service'
+import { parsePatch } from '../src/renderer/src/lib/patchLines'
+import { sideOf } from '../src/renderer/src/lib/vizGraph'
+import { traceImpact } from '../src/shared/impact'
+import type { DiffGraph, GNode } from '../src/shared/viz'
+import { commitAll, sh, tmpRepo, write } from './helpers'
+
+const dirs: string[] = []
+const repoFixture = () => {
+  const repo = tmpRepo('gitloom-review-fixture-')
+  dirs.push(repo)
+  sh(repo, 'config', 'core.autocrlf', 'false')
+  return repo
+}
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+const newService = () => new VizService(localDeps('node_modules/tree-sitter-wasms/out', 'node_modules/web-tree-sitter/tree-sitter.wasm'))
+
+describe('review snapshots', () => {
+  it('freezes staged and working evidence without changing the real index or object database', async () => {
+    const viz = newService()
+    const repo = repoFixture()
+    const indexPath = join(repo, '.git', 'index')
+    const newFile = '[草稿]{1}.md'
+    const previous = Array.from({ length: 16 }, (_, i) => `A long unchanged line ${i}\n`).join('')
+    write(repo, 'helper.ts', 'export const n = "original"\n')
+    write(repo, 'caller.ts', 'import { n } from "./helper"\nexport const m = n\n')
+    write(repo, 'start.txt', previous)
+    write(repo, '.gitignore', 'ignored.txt\n')
+    commitAll(repo, 'initial')
+    sh(repo, 'mv', 'start.txt', 'end.txt')
+    write(repo, 'end.txt', previous + 'one extra line\n')
+    write(repo, 'helper.ts', 'export const n = "staged"\n')
+    sh(repo, 'add', 'helper.ts')
+    write(repo, 'helper.ts', 'export const n = "working"\n')
+    write(repo, newFile, 'untracked at analysis time\n')
+    write(repo, 'ignored.txt', 'ignored\n')
+    writeFileSync(join(repo, 'binary.dat'), Buffer.from([0, 255, 2, 0]))
+    const index = readFileSync(indexPath)
+
+    const staged = await viz.analyze({ repo, scope: { kind: 'staged' } })
+    const working = await viz.analyze({ repo, scope: { kind: 'working' } })
+    expect(readFileSync(indexPath)).toEqual(index)
+    expect(spawnSync('git', ['cat-file', '-t', working.afterRef], { cwd: repo }).status).not.toBe(0)
+    expect(staged.files.map((f) => f.path)).toEqual(['end.txt', 'helper.ts'])
+    expect(working.files.map((f) => f.path)).toEqual([newFile, 'binary.dat', 'end.txt', 'helper.ts'])
+    expect(working.files.find((f) => f.path === 'end.txt')).toMatchObject({ oldPath: 'start.txt', status: 'R', add: 1, del: 0 })
+    expect(working.files.find((f) => f.path === newFile)).toMatchObject({ status: 'A', add: 1, del: 0 })
+    expect(working.impact.edges).toContainEqual(expect.objectContaining({
+      source: 'p:helper.ts', target: 'p:caller.ts', site: { file: 'caller.ts', line: 1, side: 'after' }
+    }))
+    expect(viz.resume(working.id, repo)).toBe(working)
+    expect(() => viz.resume(working.id, 'another-repo')).toThrow('其他仓库')
+
+    write(repo, 'helper.ts', 'export const n = "later"\n')
+    sh(repo, 'add', 'helper.ts')
+    rmSync(join(repo, newFile))
+    expect(await viz.contents(staged.id, 'helper.ts', 'helper.ts')).toEqual({
+      original: 'export const n = "original"\n', modified: 'export const n = "staged"\n'
+    })
+    expect(await viz.patch(working.id, newFile)).toContain('+untracked at analysis time')
+    expect(await viz.patch(working.id, 'binary.dat')).toContain('Binary files')
+    await expect(viz.contents(working.id, undefined, 'binary.dat')).rejects.toThrow('二进制')
+    expect((await viz.snippet(working.id, { after: { file: 'helper.ts', line: 1 } })).lines[0]).toMatchObject({
+      a: 1, text: 'export const n = "working"'
+    })
+    expect((await viz.analyze({ repo, scope: { kind: 'working' } })).key).not.toBe(working.key)
+  }, 20_000)
+
+  it('handles an unborn repository and an unmerged index without changing Git state', async () => {
+    const viz = newService()
+    const repo = repoFixture()
+    write(repo, 'doc.md', 'initial text\n')
+    const empty = await viz.analyze({ repo, scope: { kind: 'working' } })
+    expect(await viz.patch(empty.id, 'doc.md')).toContain('+initial text')
+    commitAll(repo, 'initial')
+    sh(repo, 'checkout', '-b', 'other')
+    write(repo, 'doc.md', 'other branch\n')
+    commitAll(repo, 'other change')
+    sh(repo, 'checkout', 'main')
+    write(repo, 'doc.md', 'main branch\n')
+    commitAll(repo, 'main change')
+    const merge = spawnSync('git', ['merge', 'other'], { cwd: repo })
+    expect(merge.status).toBe(1)
+    const before = sh(repo, 'ls-files', '--unmerged')
+    expect(before).not.toBe('')
+    await expect(viz.analyze({ repo, scope: { kind: 'staged' } })).rejects.toThrow('未解决的冲突')
+    const work = await viz.analyze({ repo, scope: { kind: 'working' } })
+    expect(await viz.patch(work.id, 'doc.md')).toContain('+<<<<<<< HEAD')
+    expect(sh(repo, 'ls-files', '--unmerged')).toBe(before)
+  }, 20_000)
+})
+
+it('traces callers on each side without constructing a path from mixed revisions', () => {
+  const node = (id: string, status: GNode['status'] = 'unchanged'): GNode => ({ id, label: id, status, kind: 'file' })
+  const target = node('target', 'modified')
+  const graph: DiffGraph = {
+    nodes: [target, node('beforeOnly'), node('afterOnly'), node('unreachable')],
+    edges: [
+      { id: '1', source: 'target', target: 'beforeOnly', kind: 'depends', status: 'removed' },
+      { id: '2', source: 'beforeOnly', target: 'unreachable', kind: 'depends', status: 'added' },
+      { id: '3', source: 'target', target: 'afterOnly', kind: 'depends', status: 'added' }
+    ]
+  }
+  const result = traceImpact(graph, [target], 2)
+  expect(result.edges.map((e) => e.id)).toEqual(['1', '3'])
+  expect(sideOf(result, 'before').nodes.map((n) => n.id)).toEqual(['target', 'beforeOnly'])
+  expect(sideOf(result, 'after').nodes.map((n) => n.id)).toEqual(['target', 'afterOnly'])
+  expect(traceImpact(result, [target], 0).nodes.map((n) => n.id)).toEqual(['target'])
+})
+
+it('numbers lines that resemble diff headers on the correct side', () => {
+  const rows = parsePatch(['--- a/file', '+++ b/file', '@@ -3 +3 @@', '--- old text', '+++ new text', '\\ No newline at end of file'].join('\n'))
+  expect(rows).toEqual([
+    { t: '@', text: '@@ -3 +3 @@' },
+    { t: '-', b: 3, text: '-- old text' },
+    { t: '+', a: 3, text: '++ new text' }
+  ])
+})

@@ -177,6 +177,7 @@ async function withProgress<T>(call: (reqId: string) => Promise<T>, onProgress?:
 export const viz = {
   analyze: (req: import('@shared/viz').VizRequest, onProgress?: (p: VizProgressEvent) => void, signal?: AbortSignal) =>
     withProgress((reqId) => window.api.vizAnalyze(req, reqId) as Promise<import('@shared/viz').VizResult>, onProgress, signal),
+  resume: (id: string, repo: string) => window.api.vizResume(id, repo),
   ai: (id: string, onProgress?: (p: VizProgressEvent) => void, signal?: AbortSignal) =>
     withProgress((reqId) => window.api.vizAI(id, reqId) as Promise<import('@shared/viz').VizAIResult & { cached?: boolean; attempts?: number }>, onProgress, signal),
   tour: (id: string, question: string, onProgress?: (p: VizProgressEvent) => void, signal?: AbortSignal) =>

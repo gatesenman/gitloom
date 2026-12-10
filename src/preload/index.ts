@@ -48,6 +48,7 @@ const api = {
   forgeCreatePR: (repo: string, input: unknown) => ipcRenderer.invoke('forge:createPR', repo, input),
   // 变更可视化
   vizAnalyze: (req: unknown, reqId?: string) => ipcRenderer.invoke('viz:analyze', req, reqId),
+  vizResume: (id: string, repo: string) => ipcRenderer.invoke('viz:resume', id, repo) as Promise<import('../shared/viz').VizResult>,
   tasksState: () => ipcRenderer.invoke('tasks:state'),
   tasksTemplates: () => ipcRenderer.invoke('tasks:templates'),
   tasksSave: (t: unknown) => ipcRenderer.invoke('tasks:save', t),

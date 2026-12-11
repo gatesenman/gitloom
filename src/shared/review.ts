@@ -104,6 +104,25 @@ export interface GitHubReviewComparison {
   checks?: { items: { id: number; name: string; status: string; conclusion: string | null }[]; total: number }
 }
 
+export interface GitHubCommentRequest {
+  sessionId: string
+  number: number
+  findingId: string
+  body: string
+}
+
+export interface GitHubCommentPreview {
+  key: string
+  number: number
+  title: string
+  commit: string
+  path: string
+  side: 'LEFT' | 'RIGHT'
+  startLine: number
+  line: number
+  body: string
+}
+
 export interface ReviewSession extends ReviewSessionSummary {
   totalFiles: number
   files: { path: string; oldPath?: string }[]

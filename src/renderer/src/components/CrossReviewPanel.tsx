@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { REVIEW_CLIS, reviewSourceKey, type GitHubReviewComparison, type MergedReviewFinding, type ReviewCliId, type ReviewCliProbe, type ReviewFinding, type ReviewPack,
+import { REVIEW_CLIS, reviewSourceKey, type GitHubCommentPreview, type GitHubReviewComparison, type MergedReviewFinding, type ReviewCliId, type ReviewCliProbe, type ReviewFinding, type ReviewPack,
   type ReviewRun, type ReviewSession, type ReviewSessionSummary, type ReviewSeverity, type ReviewSource, type ReviewTarget, type StartReview } from '@shared/review'
 import type { VizResult } from '@shared/viz'
 import { app, crossReview, errMsg } from '../api'
@@ -32,7 +32,7 @@ function GitHubDeliveryCheck({ repo, session }: { repo: string; session: ReviewS
   }
   return <details className="cross-review-setup">
     <summary>核对 GitHub PR 版本和检查项</summary>
-    <p className="muted small">输入当前仓库的 PR 编号，核对本轮审阅与远端版本。只读取 GitHub，不提交意见或修改代码。</p>
+    <p className="muted small">输入当前仓库的 PR 编号，核对本轮审阅与远端版本。版本一致后可预览并发布行级意见。</p>
     <form className="cross-review-row" onSubmit={(e) => { e.preventDefault(); void check() }}>
       <label>GitHub PR 编号 <input inputMode="numeric" value={number} disabled={busy}
         onChange={(e) => { setNumber(e.target.value); setResult(undefined); setError('') }} /></label>
@@ -41,7 +41,7 @@ function GitHubDeliveryCheck({ repo, session }: { repo: string; session: ReviewS
     {error && <p role="alert">{error}</p>}
     {result && <>
       <p role="status">
-        {result.version === 'match' ? '版本一致（不代表已批准或全部已审）' :
+        {result.version === 'match' ? '提交版本一致' :
           result.version === 'stale' ? '版本不一致，请用最新 PR 范围重新审阅' : '无法核对（本地工作区、暂存区或 GitHub 未提供共同祖先）'}
         {' · '}<button type="button" className="btn btn-xs btn-ghost" onClick={() => window.api.openExternal(result.url)}>打开 #{result.number} {result.title}</button>
       </p>
@@ -51,7 +51,52 @@ function GitHubDeliveryCheck({ repo, session }: { repo: string; session: ReviewS
           <p>GitHub 检查项（显示 {result.checks.items.length} / {result.checks.total}）</p>
           <ul>{result.checks.items.map((item) => <li key={item.id}>{item.name} · {item.conclusion ?? item.status}</li>)}</ul>
         </>}</div>
+      {result.version === 'match' && <GitHubCommentForm repo={repo} session={session} number={result.number} />}
     </>}
+  </details>
+}
+
+function GitHubCommentForm({ repo, session, number }: { repo: string; session: ReviewSession; number: number }) {
+  const [findingId, setFindingId] = useState('')
+  const [body, setBody] = useState('')
+  const [preview, setPreview] = useState<GitHubCommentPreview>()
+  const [url, setUrl] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const eligible = session.findings.map(({ primary }) => primary).filter((item) => item.evidence.status === 'verified')
+  if (!eligible.length) return null
+  const submit = async (draft?: GitHubCommentPreview) => {
+    if (busy || !findingId || !body.trim()) return
+    const req = { sessionId: session.id, number, findingId, body }
+    setBusy(true); setError(''); setUrl('')
+    try {
+      if (draft) {
+        setUrl((await window.api.forgePublishComment(repo, req, draft.key)).url)
+        setPreview(undefined)
+      } else setPreview(await window.api.forgePreviewComment(repo, req))
+    } catch (e) { setError(errMsg(e)); setPreview(undefined) }
+    finally { setBusy(false) }
+  }
+  return <details className="cross-review-setup">
+    <summary>预览行级意见</summary>
+    <label>已验证的发现 <select value={findingId} disabled={busy} onChange={(e) => {
+      setFindingId(e.target.value); setPreview(undefined); setError(''); setUrl('')
+      const finding = eligible.find((item) => item.id === e.target.value)
+      setBody(finding ? [finding.title, finding.description, finding.suggestion].filter(Boolean).join('\n\n').slice(0, 8000) : '')
+    }}>
+      <option value="">选择发现</option>
+      {eligible.map((item) => <option key={item.id} value={item.id}>{item.evidence.file}:{item.evidence.startLine} · {item.title}</option>)}
+    </select></label>
+    {findingId && <><label>意见正文 <textarea rows={4} maxLength={8000} value={body} disabled={busy}
+      onChange={(e) => { setBody(e.target.value); setPreview(undefined); setUrl('') }} /></label>
+      <button type="button" className="btn btn-xs" disabled={busy || !body.trim()} onClick={() => void submit()}>核对并预览</button></>}
+    {preview && <div className="card">
+      <p>#{preview.number} {preview.title} · {preview.commit.slice(0, 8)} · {preview.path}:{preview.startLine}–{preview.line}（{preview.side === 'LEFT' ? '改动前' : '改动后'}）</p>
+      <pre style={{ whiteSpace: 'pre-wrap' }}>{preview.body}</pre>
+      <button type="button" className="btn btn-xs btn-primary" disabled={busy} onClick={() => void submit(preview)}>确认发布到 GitHub</button>
+    </div>}
+    {error && <p role="alert">{error}</p>}
+    {url && <button type="button" className="btn btn-xs" onClick={() => window.api.openExternal(url)}>意见已发布 · 在 GitHub 查看</button>}
   </details>
 }
 

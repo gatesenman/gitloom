@@ -23,7 +23,8 @@ import { VizPool } from './viz/pool'
 import { gitSpawn } from './viz/local'
 import type { VizRequest } from '../shared/viz'
 import { splitArgs } from './git/parse'
-import { compareGitHubReview, detectForge, listPRs, createPR, listIssues } from './forge'
+import { compareGitHubReview, detectForge, listPRs, createPR, listIssues, previewGitHubComment, publishGitHubComment } from './forge'
+import type { GitHubCommentRequest } from '../shared/review'
 import type { AIAction, AppSettings, WorkspaceState, AIChatMessage, AIProfile } from '../shared/types'
 import * as wiki from './wiki'
 import { collectWikiCommits } from './wikiGit'
@@ -336,6 +337,16 @@ function registerIpc(): void {
     const f = detectForge(await git.remotes(repo))
     if (!f) throw new Error('无法识别远程 Forge')
     return compareGitHubReview(f, store.settings.forge?.githubToken ?? '', number, await review.get(repo, sessionId))
+  })
+  ipcMain.handle('forge:previewComment', async (_e, repo: string, req: GitHubCommentRequest) => {
+    const forge = detectForge(await git.remotes(repo))
+    if (!forge) throw new Error('无法识别远程 Forge')
+    return previewGitHubComment(forge, store.settings.forge?.githubToken ?? '', await review.get(repo, req.sessionId), req)
+  })
+  ipcMain.handle('forge:publishComment', async (_e, repo: string, req: GitHubCommentRequest, key: string) => {
+    const forge = detectForge(await git.remotes(repo))
+    if (!forge) throw new Error('无法识别远程 Forge')
+    return publishGitHubComment(forge, store.settings.forge?.githubToken ?? '', await review.get(repo, req.sessionId), req, key)
   })
   ipcMain.handle('forge:prs', async (_e, repo: string) => {
     const f = detectForge(await git.remotes(repo)); if (!f) throw new Error('无法识别远程 Forge（需要 GitHub / GitLab origin）')

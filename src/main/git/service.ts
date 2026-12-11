@@ -2,6 +2,7 @@
 // Electron-free so it can be unit-tested with plain node (vitest).
 import { promises as fsp, existsSync, statSync, readFileSync } from 'fs'
 import * as path from 'path'
+import { randomUUID } from 'node:crypto'
 import { GitRunner, type ExecOptions } from './exec'
 import {
   BRANCH_FORMAT, FS, LOG_FORMAT, TAG_FORMAT, buildHunkPatch, langFromPath, parseBranches, parseDiff,
@@ -386,6 +387,23 @@ export class GitService {
     await this.git(repo, ['checkout', '-q', ref], { env: this.hookEnv })
   }
 
+  async switchBranch(repo: string, name: string, track?: string): Promise<void> {
+    const args = track ? ['switch', '--track', '-c', name, '--', track] : ['switch', '--', name]
+    await this.git(repo, args, { env: this.hookEnv })
+  }
+
+  async undoLocalCommit(repo: string, expected: { sha: string; parent: string; branch: string }): Promise<void> {
+    const st = await this.status(repo)
+    if (st.headSha !== expected.sha || st.branch !== expected.branch || st.staged.length || st.conflicted.length || st.operation) {
+      throw new Error('分支、HEAD 或暂存区已变化，无法自动撤销')
+    }
+    const parents = (await this.out(repo, ['rev-list', '--parents', '-n', '1', expected.sha])).trim()
+    if (parents !== `${expected.sha} ${expected.parent}`) throw new Error('提交的父节点与记录不一致')
+    const published = await this.out(repo, ['for-each-ref', `--contains=${expected.sha}`, '--format=%(refname)', 'refs/remotes'])
+    if (published.trim()) throw new Error('已知远端分支包含该提交')
+    await this.reset(repo, expected.parent, 'soft')
+  }
+
   async deleteBranch(repo: string, name: string, force = false): Promise<void> {
     await this.git(repo, ['branch', force ? '-D' : '-d', name])
   }
@@ -594,6 +612,21 @@ export class GitService {
       const r2 = await this.git(repo, ['stash', pop ? 'pop' : 'apply', `stash@{${index}}`], { allowFail: true })
       if (!r2.ok) throw new Error((r2.stdout + '\n' + r2.stderr).trim())
     }
+  }
+
+  async stashWithRecovery(repo: string, message: string, includeUntracked: boolean): Promise<string | null> {
+    const marker = `[GitLoom ${randomUUID()}]`
+    const marked = `${message.replace(/[\r\n\x1f]+/g, ' ')} ${marker}`
+    await this.stashPush(repo, marked, { includeUntracked })
+    return (await this.stashes(repo)).find((entry) => entry.message.endsWith(marker))?.sha ?? null
+  }
+
+  async recoverStash(repo: string, sha: string): Promise<void> {
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) || !(await this.stashes(repo)).some((entry) => entry.sha === sha)) {
+      throw new Error('原储藏已不存在')
+    }
+    // Apply the immutable object. Removing a reflog position could drop a different stash in another worktree.
+    await this.git(repo, ['stash', 'apply', '--index', sha])
   }
 
   async stashDrop(repo: string, index: number): Promise<void> { await this.git(repo, ['stash', 'drop', `stash@{${index}}`]) }
@@ -856,4 +889,3 @@ export class GitService {
   }
 
 }
-

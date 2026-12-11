@@ -16,7 +16,8 @@ export function isDangerous(cmd: string): boolean {
 }
 
 /** Pure preflight: return a skip result when the op should not run, else null. */
-export function bulkSkip(op: BulkOp, sum: RepoSummary | undefined, p: BulkParams = {}): BulkSkipResult | null {
+export function bulkSkip(op: BulkOp, sum: Pick<RepoSummary, 'upstream' | 'detached' | 'ahead' | 'changes' | 'conflicts' | 'operation'> | undefined, p: BulkParams = {}): BulkSkipResult | null {
+  if (sum?.operation && op !== 'fetch' && op !== 'command') return { state: 'skip', message: `Git 操作进行中：${sum.operation}` }
   if (op === 'pull') {
     if (!sum?.upstream) return { state: 'skip', message: '没有上游分支' }
     if (sum.detached) return { state: 'skip', message: '分离 HEAD' }
@@ -31,4 +32,8 @@ export function bulkSkip(op: BulkOp, sum: RepoSummary | undefined, p: BulkParams
     if (sum.conflicts) return { state: 'skip', message: '存在冲突' }
   }
   return null
+}
+
+export function failedBulkRepos(repos: string[], results: Record<string, { state: string }>): string[] {
+  return repos.filter((repo) => results[repo]?.state === 'err')
 }

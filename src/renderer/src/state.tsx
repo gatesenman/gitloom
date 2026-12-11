@@ -10,7 +10,7 @@ import { isWorkspaceView } from './lib/nav'
 /** Labels whose runs must not overlap for the same repo (value = lock group). */
 const EXCLUSIVE_GROUP: Record<string, string> = { '抓取': 'sync', '拉取': 'sync', '推送': 'sync', '变基拉取': 'sync', '提交': 'commit' }
 import { explainGitError, type GitFix } from './lib/gitErrors'
-import { fireAfterRunSuccess } from './lib/eventRulesRunner'
+import { fireAfterRunSuccess, notifyGitSuccess } from './lib/eventRulesRunner'
 export type { View }
 export type SidebarMode = 'tree' | 'flat' | 'status'
 
@@ -54,7 +54,7 @@ interface Ctx {
   view: View
   setView: (v: View) => void
   busy: string | null
-  run: <T>(label: string, fn: () => Promise<T>, okText?: string) => Promise<T | undefined>
+  run: <T>(label: string, fn: () => Promise<T>, okText?: string, targetRepo?: string) => Promise<T | undefined>
   theme: 'dark' | 'light'
 }
 
@@ -199,9 +199,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const m = settings?.autoFetchMinutes ?? 0
     if (!m) return
-    const t = setInterval(() => { if (activeRef.current) void git.fetch(activeRef.current).then(refresh).catch(() => undefined) }, m * 60000)
+    const t = setInterval(() => {
+      const repo = activeRef.current
+      const target = projectRef.current
+      if (repo) void git.fetch(repo).then(() => {
+        notifyGitSuccess('fetch', { repo, projectId: target?.id, projectRoot: target?.root, toast })
+        return refresh()
+      }).catch(() => undefined)
+    }, m * 60000)
     return () => clearInterval(t)
-  }, [settings?.autoFetchMinutes, refresh])
+  }, [settings?.autoFetchMinutes, refresh, toast])
 
   // ---------------------------------------------------------------- scanning + watching
   const startScan = useCallback((p: Project, sub?: string, quiet = false) => {
@@ -334,9 +341,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // network/sync ops and commit are exclusive per repo: a double-click / Ctrl+Enter repeat while one is running is
   // ignored instead of spawning a second git process (which used to fail on index.lock or double-commit)
   const exclusive = useRef(new Map<string, string>())
-  const run = useCallback(async <T,>(label: string, fn: () => Promise<T>, okText?: string): Promise<T | undefined> => {
+  const run = useCallback(async <T,>(label: string, fn: () => Promise<T>, okText?: string, targetRepo?: string): Promise<T | undefined> => {
+    const repo = targetRepo ?? activeRef.current
+    const target = projectRef.current
     const group = EXCLUSIVE_GROUP[label]
-    const ek = group ? `${activeRef.current ?? ''}|${group}` : null
+    const ek = group ? `${repo ?? ''}|${group}` : null
     if (ek) {
       const cur = exclusive.current.get(ek)
       if (cur) { if (cur !== label) toast('info', `正在${cur}，完成后再${label}`); return undefined }
@@ -349,9 +358,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // 事件触发规则：成功拉取/推送/抓取/提交后异步执行（不阻塞、不抛回）
       fireAfterRunSuccess({
         label,
-        projectId: projectRef.current?.id,
-        projectRoot: projectRef.current?.root,
-        repo: activeRef.current,
+        projectId: target?.id,
+        projectRoot: target?.root,
+        repo,
         toast
       })
       return r
@@ -359,7 +368,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const raw = errMsg(e)
       const info = explainGitError(raw)
       if (!info) { toast('err', `${label}失败：${raw}`); return undefined }
-      const repo = activeRef.current
+      const canFix = target?.id === projectRef.current?.id && repo === activeRef.current
       const fixes: Partial<Record<GitFix, () => void>> = {
         retry: () => { void runRef.current(label, fn, okText) },
         pushSetUpstream: () => { if (repo) void runRef.current('推送', () => git.push(repo, { setUpstream: true }), '已推送并设置上游分支') },
@@ -370,7 +379,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         newBranch: () => setViewState('branches'),
         openRemotes: () => setViewState('branches')
       }
-      const doFix = info.fix ? fixes[info.fix] : undefined
+      const doFix = info.fix && canFix ? fixes[info.fix] : undefined
       toast('err', `${label}失败：${info.title}。${info.hint}`, doFix ? { label: info.fixLabel!, icon: 'chevron', onClick: doFix } : undefined)
       return undefined
     } finally {

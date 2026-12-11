@@ -28,6 +28,34 @@ describe('GitService', () => {
     expect(found).toContain(repo)
   })
 
+  it('restores the recorded batch stash even after another worktree operation adds a stash', async () => {
+    write(repo, 'a.txt', 'first change\n')
+    await git.stage(repo, ['a.txt'])
+    const sha = await git.stashWithRecovery(repo, 'batch', true)
+    expect(sha).toMatch(/^[a-f0-9]{40}$/)
+    expect(await git.stashWithRecovery(repo, 'empty', true)).toBeNull()
+    write(repo, 'a.txt', 'second change\n')
+    await git.stashPush(repo, 'newer')
+    const before = await git.stashes(repo)
+    expect(before[0].sha).not.toBe(sha)
+    await git.recoverStash(repo, sha!)
+    expect(sh(repo, 'show', ':a.txt').trim()).toBe('first change')
+    expect(await git.stashes(repo)).toEqual(before)
+  })
+
+  it('refuses cross-repo commit undo after the index changes', async () => {
+    const parent = sh(repo, 'rev-parse', 'HEAD').trim()
+    write(repo, 'b.txt', 'new file')
+    await git.stage(repo, ['b.txt'])
+    const sha = await git.commit(repo, 'batch')
+    write(repo, 'c.txt', 'next staged change')
+    await git.stage(repo, ['c.txt'])
+    await expect(git.undoLocalCommit(repo, { sha, parent, branch: 'main' })).rejects.toThrow('暂存区已变化')
+    await git.unstage(repo, ['c.txt'])
+    await git.undoLocalCommit(repo, { sha, parent, branch: 'main' })
+    expect((await git.status(repo)).staged.map((f) => f.path)).toEqual(['b.txt'])
+  })
+
   it('stages and unstages whole files, commits, amends', async () => {
     write(repo, 'b.txt', 'b\n')
     await git.stage(repo, ['b.txt'])

@@ -1,16 +1,23 @@
 // 0.6.1 看懂改动 (summary-first flow: 全局摘要 → 影响模块 → 逐文件) and 当前架构 (C4 单侧: 系统上下文 → 容器 → 组件).
 // Everything shown is computed statically from the viz analysis; AI explanation is optional. Every claim links to code.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { VizResult, VizScope, VizViewId, VizAIResult } from '@shared/viz'
+import type { ChangedFile, VizResult, VizScope, VizViewId, VizAIResult } from '@shared/viz'
 import type { BranchInfo } from '@shared/types'
-import { viz, git, errMsg } from '../api'
+import type { ReviewFinding, ReviewSession } from '@shared/review'
+import { viz, git, errMsg, crossReview } from '../api'
 import { clusterChangedFiles, filterFilesByCluster, CLUSTER_KIND_LABEL, type FileCluster } from '../lib/fileClusters'
 import { useApp } from '../state'
 import { Icon } from '../components/Icon'
 import { Spinner, usePersistentState, useToast } from '../components/ui'
-import { parkViz, softParkViz } from '../lib/vizNav'
+import { parkViz, peekSoftViz, softParkViz } from '../lib/vizNav'
 import { buildSummary, buildC4, type Evidence, type Confidence, type ChangeSummary } from '../lib/changeSummary'
 import { buildReviewBrief, downloadTextFile, reviewBriefFilename } from '../lib/reviewBrief'
+import { parsePatch, type PatchLine } from '../lib/patchLines'
+import { fileReviewKey, isViewed, readFileReview, resolveReviewNote, reviewNoteId, saveReviewNote, setViewed, type FileReview } from '../lib/fileReview'
+import { ReviewNoteEditor, ReviewNotes } from '../components/ReviewNotes'
+import { CrossReviewPanel } from '../components/CrossReviewPanel'
+import { WORK_PRESETS, presetStateKey, readLocal, writeLocal } from '../lib/workPresets'
+import { usePresetState } from '../lib/usePresetState'
 
 const CONF: Record<Confidence, { label: string; tip: string }> = {
   high: { label: '高', tip: '置信度高：有源码依赖或统计数据直接佐证' },
@@ -28,17 +35,68 @@ export function Loading({ text }: { text: string }) {
   return <div className="us-loading" data-testid="us-loading" aria-live="polite"><Spinner /><span>{text}</span><div className="us-skel"><i /><i /><i /></div></div>
 }
 
-type Preview = { title: string; text?: string; lines?: { t: string; text: string; a?: number; b?: number }[]; loading?: boolean; error?: string }
+type Preview = {
+  title: string
+  file?: ChangedFile
+  text?: string
+  lines?: PatchLine[]
+  anchor?: { side: 'a' | 'b'; line: number; endLine?: number }
+  fullDiff?: boolean
+  loading?: boolean
+  error?: string
+}
 
-function PreviewPane({ p, onClose }: { p: Preview; onClose: () => void }) {
+const DIFF_PAGE_SIZE = 300
+
+function PreviewLines({ lines, anchor, onPage }: { lines: PatchLine[]; anchor?: Preview['anchor']; onPage?: (line: PatchLine) => void }) {
+  const index = anchor ? lines.findIndex((l) => l[anchor.side] === anchor.line) : -1
+  const [page, setPage] = useState(() => Math.max(0, Math.floor(index / DIFF_PAGE_SIZE)))
+  const code = useRef<HTMLDivElement>(null)
+  const target = useRef<HTMLDivElement>(null)
+  const pages = Math.ceil(lines.length / DIFF_PAGE_SIZE)
+  useEffect(() => {
+    if (code.current) code.current.scrollTop = 0
+    target.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }, [page])
+  const start = page * DIFF_PAGE_SIZE
+  const navigate = (next: number) => {
+    setPage(next)
+    const line = lines.slice(next * DIFF_PAGE_SIZE, (next + 1) * DIFF_PAGE_SIZE).find((l) => l.a || l.b)
+    if (line) onPage?.(line)
+  }
+  return <>
+    <div className="us-code-legend"><span>原行</span><span>新行</span></div>
+    <div className="us-code" ref={code}>{lines.slice(start, start + DIFF_PAGE_SIZE).map((l, i) => {
+      const line = anchor && l[anchor.side]
+      const focused = anchor && line !== undefined && anchor.line <= line && line <= (anchor.endLine ?? anchor.line)
+      return <div key={start + i} ref={start + i === index ? target : undefined} className={`ln ln-${l.t}${focused ? ' ln-target' : ''}`}><span className="no">{l.b ?? ''}</span><span className="no">{l.a ?? ''}</span><span className="sign">{l.t === '@' ? '' : l.t}</span>{l.text}</div>
+    })}</div>
+    {pages > 1 && <nav className="us-diff-pages" aria-label="差异分页">
+      <button className="btn btn-sm btn-ghost" disabled={page === 0} onClick={() => navigate(page - 1)}>上一页</button>
+      <span className="small muted" aria-live="polite">{page + 1} / {pages}</span>
+      <button className="btn btn-sm btn-ghost" disabled={page === pages - 1} onClick={() => navigate(page + 1)}>下一页</button>
+    </nav>}
+  </>
+}
+
+function PreviewPane({ p, onClose, actions, onPage }: { p: Preview; onClose: () => void; actions?: React.ReactNode; onPage?: (line: PatchLine) => void }) {
   return (
     <div className="us-preview" data-testid="us-preview">
-      <div className="us-preview-h"><Icon name="file" size={13} /><b>{p.title}</b><div className="flex1" /><button className="btn btn-sm btn-ghost" onClick={onClose} title="关闭预览">✕</button></div>
+      <div className="us-preview-h"><Icon name="file" size={13} /><b title={p.title}>{p.title}</b><div className="flex1" /><button className="btn btn-sm btn-ghost" onClick={onClose} aria-label="关闭预览">✕</button></div>
       {p.loading ? <div className="us-pad"><Spinner /> 读取代码…</div> : p.error ? <div className="us-pad err">{p.error}</div>
-        : p.lines ? <pre className="us-code">{p.lines.map((l, i) => <div key={i} className={`ln ln-${l.t}`}><span className="no">{l.a ?? l.b ?? ''}</span>{l.text}</div>)}</pre>
-        : <pre className="us-code">{(p.text || '（没有差异内容）').split('\n').map((l, i) => <div key={i} className={l.startsWith('+') && !l.startsWith('+++') ? 'ln ln-add' : l.startsWith('-') && !l.startsWith('---') ? 'ln ln-del' : l.startsWith('@@') ? 'ln ln-hunk' : 'ln'}>{l}</div>)}</pre>}
+        : p.lines?.length ? <PreviewLines lines={p.lines} anchor={p.anchor} onPage={onPage} />
+        : <pre className="us-code us-pad">{p.text || '（没有差异内容）'}</pre>}
+      {actions && <div className="us-review-actions">{actions}</div>}
     </div>
   )
+}
+
+function ArchivedPreview({ preview, close }: { preview: Preview; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialog.current?.showModal() }, [])
+  return <dialog ref={dialog} className="cross-review-dialog" aria-label="固定快照证据" onClose={close}>
+    <PreviewPane p={preview} onClose={close} />
+  </dialog>
 }
 
 function EvLinks({ ev, open }: { ev: Evidence[]; open: (e: Evidence) => void }) {
@@ -46,76 +104,207 @@ function EvLinks({ ev, open }: { ev: Evidence[]; open: (e: Evidence) => void }) 
   return <span className="ev-links">{ev.map((e, i) => <button key={i} className="ev" onClick={() => open(e)} title={`查看代码：${e.file}${e.line ? `:${e.line}` : ''}${e.note ? ` — ${e.note}` : ''}`} data-testid="ev-link"><Icon name="file" size={11} />{e.file.split('/').pop()}{e.line ? `:${e.line}` : ''}{e.note && <i> · {e.note}</i>}</button>)}</span>
 }
 
-export function useAnalysis(repo: string | null, scope: VizScope | null) {
+export function useAnalysis(repo: string | null, scope: VizScope | null, initialSnapshot?: string) {
   const [res, setRes] = useState<VizResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [prog, setProg] = useState('')
   const ctl = useRef<AbortController | null>(null)
+  const pending = useRef(initialSnapshot)
   const key = JSON.stringify([repo, scope])
-  const run = useCallback(async () => {
+  const run = useCallback(async (since?: string) => {
     if (!repo || !scope) return
     ctl.current?.abort(); const c = new AbortController(); ctl.current = c
-    setBusy(true); setErr(null); setRes(null)
-    try { const r = await viz.analyze({ repo, scope, hops: 2 }, (p) => setProg(p.text), c.signal); if (!c.signal.aborted) setRes(r) }
+    setBusy(true); setErr(null); setProg('')
+    if (!since) setRes(null)
+    const snapshotId = pending.current
+    pending.current = undefined
+    try {
+      const r = snapshotId ? await viz.resume(snapshotId, repo)
+        : await viz.analyze({ repo, scope, since, hops: 2 }, (p) => { if (!c.signal.aborted) setProg(p.text) }, c.signal)
+      if (!c.signal.aborted) setRes(r)
+    }
     catch (e) { if (!c.signal.aborted) setErr(errMsg(e)) } finally { if (!c.signal.aborted) setBusy(false) }
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void run(); return () => ctl.current?.abort() }, [run])
-  return { res, busy, err, prog, run }
+  const current = res && res.repo === repo && JSON.stringify(res.scope) === JSON.stringify(scope) ? res : null
+  return { res: current, busy, err, prog, run, clearError: () => setErr(null) }
 }
 
-type ScopeK = 'working' | 'commit' | 'refs'
+type ScopeK = VizScope['kind']
+
+function CommitScopeForm({ scope, onApply }: {
+  scope: Extract<VizScope, { kind: 'commit' | 'range' }>
+  onApply: (scope: Extract<VizScope, { kind: 'commit' | 'range' }>) => void
+}) {
+  const [from, setFrom] = useState(scope.kind === 'range' ? scope.from : '')
+  const [to, setTo] = useState(scope.kind === 'range' ? scope.to : scope.sha)
+  return <form className="us-commit-scope" onSubmit={(e) => {
+    e.preventDefault()
+    onApply(scope.kind === 'range' ? { kind: 'range', from: from.trim(), to: to.trim() || 'HEAD' }
+      : { kind: 'commit', sha: to.trim() || 'HEAD' })
+  }}>
+    {scope.kind === 'range' && <input value={from} onChange={(e) => setFrom(e.target.value)} placeholder="起始提交或标签" aria-label="起始提交或标签" />}
+    <input value={to} onChange={(e) => setTo(e.target.value)} placeholder="HEAD" aria-label={scope.kind === 'range' ? '结束提交或标签' : '提交或标签'} />
+    <button type="submit" className="btn btn-sm" disabled={scope.kind === 'range' && !from.trim()}>应用</button>
+  </form>
+}
 
 export function SummaryView() {
-  const { active, setView } = useApp()
+  const { active, setView, project, preset } = useApp()
   const toast = useToast()
-  const [k, setK] = usePersistentState<ScopeK>('gitloom.summary.scope', 'working')
-  const [base, setBase] = useState('')
-  const [head, setHead] = useState('')
+  const key = (name: string) => presetStateKey(project?.id ?? '', preset?.id ?? 'default', active ?? '', `summary.${name}`)
+  const [k, setK] = usePresetState<ScopeK>(key('scope'), preset ? WORK_PRESETS[preset.id].scope : readLocal('gitloom.summary.scope', 'working'))
+  const snapshotSlot = presetStateKey(project?.id ?? '', preset?.id ?? 'default', active ?? '', 'reviewSnapshot')
+  const [previous] = useState(() => active ? peekSoftViz(active, snapshotSlot) : null)
+  const [commitScope, setCommitScope] = usePresetState<Extract<VizScope, { kind: 'commit' }>>(key('commit'),
+    previous?.scope.kind === 'commit' ? previous.scope : { kind: 'commit', sha: 'HEAD' })
+  const [rangeScope, setRangeScope] = usePresetState<Extract<VizScope, { kind: 'range' }>>(key('range'),
+    previous?.scope.kind === 'range' ? previous.scope : { kind: 'range', from: '', to: 'HEAD' })
+  const [base, setBase] = usePresetState(key('base'), previous?.scope.kind === 'refs' ? previous.scope.base : '')
+  const [head, setHead] = usePresetState(key('head'), previous?.scope.kind === 'refs' ? previous.scope.head : '')
   const [branches, setBranches] = useState<BranchInfo[]>([])
   useEffect(() => {
     if (!active) return
+    let alive = true
     git.branches(active).then((b) => {
+      if (!alive) return
       setBranches(b)
       const cur = b.find((x) => x.current)?.name ?? ''
       const main = b.find((x) => !x.remote && (x.name === 'main' || x.name === 'master'))?.name ?? ''
-      setHead((h) => h || cur); setBase((v) => v || (main && main !== cur ? main : b.find((x) => !x.remote && x.name !== cur)?.name ?? ''))
-    }).catch(() => setBranches([]))
-  }, [active])
-  const scope: VizScope | null = k === 'working' ? { kind: 'working' } : k === 'commit' ? { kind: 'commit', sha: 'HEAD' } : base && head && base !== head ? { kind: 'refs', base, head } : null
-  useEffect(() => { if (active && scope) softParkViz({ repo: active, scope }) }, [active, scope])
-  const { res, busy, err, prog, run } = useAnalysis(active, scope)
+      setHead((h) => b.some((x) => x.name === h) ? h : cur)
+      setBase((v) => b.some((x) => x.name === v) ? v : (main && main !== cur ? main : b.find((x) => !x.remote && x.name !== cur)?.name ?? ''))
+    }).catch(() => { if (alive) setBranches([]) })
+    return () => { alive = false }
+  }, [active, setHead, setBase])
+  const scope: VizScope | null = useMemo(() => {
+    if (k === 'working' || k === 'staged') return { kind: k }
+    if (k === 'commit') return commitScope
+    if (k === 'range') return rangeScope.from ? rangeScope : null
+    return base && head && base !== head ? { kind: 'refs', base, head } : null
+  }, [k, base, head, commitScope, rangeScope])
+  const initialSnapshot = previous && previous.repo === active && !previous.filter && JSON.stringify(previous.scope) === JSON.stringify(scope) ? previous.snapshotId : undefined
+  const { res, busy, err, prog, run, clearError } = useAnalysis(active, scope, initialSnapshot)
+  const reviewKey = active && scope ? fileReviewKey(active, scope) : null
+  const [reviewVersion, refreshReview] = useState(0)
+  const review = useMemo(() => readFileReview(reviewKey), [reviewKey, reviewVersion])
+  const updateReview = (update: (current: FileReview) => FileReview, key = reviewKey) => {
+    if (!key) return false
+    try {
+      const next = update(readFileReview(key))
+      localStorage.setItem(key, JSON.stringify(next))
+      refreshReview((v) => v + 1)
+      return true
+    } catch {
+      toast('err', '无法保存本地审阅记录')
+      return false
+    }
+  }
+  useEffect(() => {
+    if (active && scope && res) softParkViz({ repo: active, scope, snapshotId: res.id }, snapshotSlot)
+  }, [active, res, scope, snapshotSlot])
   const sum: ChangeSummary | null = useMemo(() => (res ? buildSummary(res) : null), [res])
+  const fileByPath = useMemo(() => new Map(res?.files.map((f) => [f.path, f])), [res])
+  const fileByRevision = useMemo(() => new Map(res?.files.map((f) => [f.revision, f])), [res])
+  const viewedPaths = res?.files.filter((f) => isViewed(review, f)).map((f) => f.path) ?? []
+  const [onlyUnread, setOnlyUnread] = usePresetState(key('unread'), preset ? WORK_PRESETS[preset.id].onlyUnread : false)
+  const [fileSearch, setFileSearch] = usePresetState(key('filter'), '')
+  const positionKey = key(`position.${JSON.stringify(scope)}`)
+  const restoredPosition = useRef('')
   const [pv, setPv] = useState<Preview | null>(null)
+  const previewRequest = useRef(0)
+  const [archived, setArchived] = useState<{ repo: string; preview: Preview } | null>(null)
+  const archiveRequest = useRef(0)
+  const aiRequest = useRef<AbortController | null>(null)
   const [ai, setAi] = useState<{ running: boolean; text?: string; result?: VizAIResult; error?: string }>({ running: false })
   const [modSel, setModSel] = useState<string | null>(null)
   const [clusterSel, setClusterSel] = useState<string | null>(null)
   const [clusters, setClusters] = useState<FileCluster[]>([])
   const [authorsBusy, setAuthorsBusy] = useState(false)
-  useEffect(() => { setAi({ running: false }); setPv(null); setClusterSel(null); setClusters([]) }, [res])
+  const impactPaths = useMemo(() => new Set(res?.impact.nodes.map((n) => n.id)), [res])
+  useEffect(() => {
+    setAi({ running: false }); setPv(null); setModSel(null); setClusterSel(null); setClusters([])
+    return () => { previewRequest.current++; aiRequest.current?.abort() }
+  }, [res])
 
   const openFile = useCallback(async (e: Evidence) => {
     if (!res) return
-    const f = res.files.find((x) => x.path === e.file)
-    setPv({ title: e.file, loading: true })
+    const request = ++previewRequest.current
+    const show = (p: Preview) => { if (previewRequest.current === request) setPv(p) }
+    const f = (e.side === 'before' && res.files.find((x) => x.oldPath === e.file)) || fileByPath.get(e.file)
+    const side = e.side ?? (f?.status === 'D' ? 'before' : 'after')
+    if (f) writeLocal(positionKey, { file: f.path, revision: f.revision, line: e.line, side })
+    const anchor = e.line ? { side: side === 'before' ? 'b' as const : 'a' as const, line: e.line } : undefined
+    const title = e.line ? `${e.file}:${e.line}（${side === 'before' ? '改动前' : '改动后'}）`
+      : f?.oldPath ? `${f.oldPath} → ${f.path}` : e.file
+    show({ title, file: f, loading: true })
     try {
-      if (f) setPv({ title: `${e.file}（改动）`, text: await viz.patch(res.id, f.path, f.oldPath) })
-      else { const s = await viz.snippet(res.id, { after: { file: e.file, line: e.line ?? 1, endLine: (e.line ?? 1) + 40 } }); setPv({ title: e.file, lines: s.lines }) }
-    } catch (x) { setPv({ title: e.file, error: errMsg(x) }) }
-  }, [res])
-  /** Open VizView with parked scope. `tab` forces a sub-tool (e.g. impact from file row); omit to keep last-used viz tab (default arch). */
-  const deep = (tab?: VizViewId, filter?: string) => {
-    if (!active || !scope) return
-    if (tab) {
-      sessionStorage.setItem('gitloom.tab', `viz-${tab}-`); setTimeout(() => sessionStorage.removeItem('gitloom.tab'), 800)
+      if (f) {
+        const text = await viz.patch(res.id, f.path, f.oldPath, true)
+        const lines = parsePatch(text)
+        if (!anchor || lines.some((l) => l[anchor.side] === anchor.line)) {
+          show({ title, file: f, lines, text: lines.length ? undefined : text, anchor, fullDiff: true })
+          return
+        }
+      }
+      const line = e.line ?? 1
+      const file = side === 'before' ? f?.oldPath ?? e.file : f?.path ?? e.file
+      const s = await viz.snippet(res.id, { [side]: { file, line: Math.max(1, line - 4), endLine: line + 16 } })
+      show({ title, file: f, anchor, lines: s.lines.map((l) => ({ ...l, t: ' ' })) })
+    } catch (x) { show({ title, file: f, error: errMsg(x) }) }
+  }, [res, fileByPath, positionKey])
+  useEffect(() => {
+    if (!res || restoredPosition.current === positionKey) return
+    restoredPosition.current = positionKey
+    const saved = readLocal<{ file: string; revision: string; line?: number; side?: Evidence['side'] } | null>(positionKey, null)
+    const file = saved && fileByPath.get(saved.file)
+    if (!saved || !file) return
+    const same = saved.revision === file.revision
+    if (same && saved.side === 'before') void openFile({ file: file.oldPath ?? file.path, line: saved.line, side: 'before' })
+    else void openFile({ file: file.path, line: same ? saved.line : undefined })
+  }, [res, fileByPath, openFile, positionKey])
+  const closeArchived = () => { archiveRequest.current++; setArchived(null) }
+  const openArchived = async (sessionId: string, findingId: string, path: string, side: 'before' | 'after', start: number, end: number, ref: string) => {
+    if (!active) return
+    const req = ++archiveRequest.current
+    const anchor = { side: side === 'before' ? 'b' as const : 'a' as const, line: start, endLine: end }
+    const title = `${path}:${start}${end === start ? '' : `–${end}`} · ${side === 'before' ? '改动前' : '改动后'} ${ref.slice(0, 8)}`
+    setArchived({ repo: active, preview: { title, loading: true } })
+    try {
+      const patch = await crossReview.evidence(active, sessionId, findingId)
+      if (req === archiveRequest.current) setArchived({ repo: active, preview: { title, anchor, lines: parsePatch(patch) } })
+    } catch (e) {
+      if (req === archiveRequest.current) setArchived({ repo: active, preview: { title, error: errMsg(e) } })
     }
-    parkViz({ repo: active, scope, filter }); setView('viz')
   }
-  const openViz = () => deep(undefined)
+  const saveCrossNote = (session: ReviewSession, finding: ReviewFinding) => {
+    const { evidence } = finding
+    const revision = evidence.version.fileRevision
+    if (!active || evidence.status !== 'verified' || !revision) return false
+    const saved = updateReview((current) => saveReviewNote(current, {
+      id: `${session.id}:${finding.id}`, revision, path: evidence.file, side: evidence.side, line: evidence.startLine,
+      origin: { sessionId: session.id, findingId: finding.id, endLine: evidence.endLine },
+      beforeRef: session.beforeRef, afterRef: session.afterRef,
+      text: `${finding.title}\n${finding.description}\n修复建议：${finding.suggestion}\n来源：${finding.source.profileName} / ${finding.source.model}`
+    }), fileReviewKey(active, session.scope))
+    if (saved) toast('ok', '已加入该审阅范围的待修项')
+    return saved
+  }
+  const deep = (tab: VizViewId, focusPath?: string) => {
+    if (!res) return
+    parkViz({ repo: res.repo, scope: res.scope, snapshotId: res.id, tab, focusPath }, snapshotSlot)
+    setView('viz')
+  }
+  const openViz = () => deep(res?.tour?.groups.length ? 'tour' : 'map')
   const exportBrief = async (mode: 'download' | 'copy') => {
     if (!sum || !active) return
-    const scopeLabel = k === 'working' ? '工作区改动' : k === 'commit' ? '最新提交' : `比较分支 ${base} → ${head}`
-    const md = buildReviewBrief(sum, { repoName: active.split(/[\\/]/).pop(), scopeLabel })
+    if (!res) return
+    const scopeLabel = `${res.beforeLabel} → ${res.afterLabel}`
+    const md = buildReviewBrief(sum, {
+      repoName: active.split(/[\\/]/).pop(),
+      scopeLabel,
+      review: { beforeRef: res.beforeRef, afterRef: res.afterRef, viewedPaths, notes: review.notes }
+    })
     if (mode === 'copy') {
       try { await navigator.clipboard.writeText(md); toast('ok', '已复制审阅一页纸') }
       catch { toast('err', '复制失败') }
@@ -126,18 +315,27 @@ export function SummaryView() {
   }
   const runAI = async () => {
     if (!res) return
+    aiRequest.current?.abort()
+    const c = new AbortController()
+    aiRequest.current = c
     setAi({ running: true })
-    try { const r = await viz.ai(res.id, (p) => setAi((a) => ({ ...a, text: p.text }))); setAi({ running: false, result: r }) }
-    catch (x) { setAi({ running: false, error: errMsg(x) }) }
+    try {
+      const r = await viz.ai(res.id, (p) => {
+        if (!c.signal.aborted) setAi((a) => ({ ...a, text: p.text }))
+      }, c.signal)
+      if (!c.signal.aborted) setAi({ running: false, result: r })
+    } catch (x) { if (!c.signal.aborted) setAi({ running: false, error: errMsg(x) }) }
   }
   const files = sum ? (modSel ? sum.files.filter((f) => f.module === modSel) : sum.files) : []
   useEffect(() => {
-    if (!active || !sum?.files?.length) { setClusters([]); return }
+    if (!res || !sum?.files.length) { setClusters([]); setAuthorsBusy(false); return }
     let cancelled = false
     const paths = sum.files.map((f) => f.path)
-    const range = k === 'refs' && base && head && base !== head ? `${base}..${head}` : undefined
+    const range = res.scope.kind === 'refs'
+      ? `${res.beforeRef}..${res.afterRef}`
+      : res.since?.headRef ?? (res.capturedAt ? res.beforeRef : res.afterRef)
     setAuthorsBusy(true)
-    void git.fileAuthors(active, paths, { range, max: 100 }).then((rows) => {
+    void git.fileAuthors(res.repo, paths, { range, max: 100 }).then((rows) => {
       if (cancelled) return
       const byPath = new Map(rows.map((r) => [r.path.replace(/\\/g, '/'), r]))
       const input = paths.map((path) => {
@@ -149,39 +347,76 @@ export function SummaryView() {
       if (!cancelled) setClusters(clusterChangedFiles(paths.map((path) => ({ path }))))
     }).finally(() => { if (!cancelled) setAuthorsBusy(false) })
     return () => { cancelled = true }
-  }, [active, sum, k, base, head])
+  }, [res, sum])
   const clusteredFiles = filterFilesByCluster(files, clusters, clusterSel)
+  const query = fileSearch.trim().toLowerCase()
+  const matchingFiles = clusteredFiles.filter((f) => [f.path, f.oldPath].some((path) => path?.toLowerCase().includes(query)))
+  const shownFiles = onlyUnread ? matchingFiles.filter((f) => !isViewed(review, fileByPath.get(f.path))) : matchingFiles
+  const currentIndex = matchingFiles.findIndex((f) => f.path === pv?.file?.path)
+  const rotated = [...matchingFiles.slice(currentIndex + 1), ...matchingFiles.slice(0, Math.max(0, currentIndex))]
+  const nextFile = rotated.find((f) => !isViewed(review, fileByPath.get(f.path)))
+  const openNext = nextFile ? () => void openFile({ file: nextFile.path }) : undefined
+  const noteFor = pv?.file?.revision ? review.notes.find((n) => !n.id && n.revision === pv.file?.revision) : undefined
+  const canUseSummary = !!sum && !busy && !err
+  const draftFile = pv?.file
+  const revision = draftFile?.revision
 
   return (
     <div className="us-root" data-testid="summary-view">
       <div className="us-bar">
         <div className="seg" role="tablist" title="选择要看懂的改动范围">
-          {([['working', '工作区改动', '还没提交的全部改动（对比最新提交）'], ['commit', '最新提交', '最近一次提交改了什么'], ['refs', '比较分支', '两个分支之间的全部差异（类似合并请求）']] as const).map(([id, l, t]) =>
-            <button key={id} className={k === id ? 'on' : ''} onClick={() => setK(id)} title={t} data-testid={`us-scope-${id}`}>{l}</button>)}
+          {([['working', '工作区改动', '包含暂存、未暂存及未跟踪文件，和 HEAD 比较'], ['staged', '暂存区', '只比较已暂存的内容与 HEAD'], ['commit', '单次提交', '查看指定提交相对于其第一父提交的改动'], ['range', '提交范围', '查看两个提交或标签之间的差异'], ['refs', '比较分支', '从共同祖先到对比分支的差异']] as const).map(([id, l, t]) =>
+            <button key={id} role="tab" aria-selected={k === id} className={k === id ? 'on' : ''} onClick={() => setK(id)} title={t} data-testid={`us-scope-${id}`}>{l}</button>)}
         </div>
+        {k === 'commit' && <CommitScopeForm key="commit" scope={commitScope} onApply={(s) => { if (s.kind === 'commit') setCommitScope(s) }} />}
+        {k === 'range' && <CommitScopeForm key="range" scope={rangeScope} onApply={(s) => { if (s.kind === 'range') setRangeScope(s) }} />}
         {k === 'refs' && <>
           <select value={base} onChange={(e) => setBase(e.target.value)} title="基准分支（改动之前）" data-testid="us-base">{branches.map((b) => <option key={b.fullRef} value={b.name}>{b.name}</option>)}</select>
           <span className="muted">→</span>
           <select value={head} onChange={(e) => setHead(e.target.value)} title="对比分支（改动之后）" data-testid="us-head">{branches.map((b) => <option key={b.fullRef} value={b.name}>{b.name}</option>)}</select>
         </>}
-        <button className="btn btn-sm btn-ghost" onClick={() => void run()} disabled={busy} title="重新分析" aria-label="重新分析"><Icon name="fetch" size={13} /></button>
+        <button className="btn btn-sm btn-ghost" onClick={() => void run()} disabled={busy || !scope} title={res?.since ? '重新读取当前改动并与 HEAD 比较' : '重新读取 Git 并生成新的审阅快照'} aria-label={res?.since ? '查看完整改动' : '刷新审阅快照'}><Icon name="fetch" size={13} />{res?.since && '查看完整改动'}</button>
+        {res?.capturedAt && <button className="btn btn-sm" onClick={() => void run(res.id)} disabled={busy} title="将当前文件与本次审阅的快照比较" data-testid="us-review-new"><Icon name="compare" size={13} />只看新改动</button>}
         <div className="flex1" />
         <div className="us-deep" role="group" aria-label="打开可视化与导出">
-        <button className="btn btn-sm btn-primary" onClick={openViz} disabled={!scope} title="带着当前范围打开可视化（前后对比图 / 代码地图 / 阅读路线等工具在可视化内切换）" data-testid="us-open-viz"><Icon name="viz" size={13} /><span className="lbl">打开可视化</span></button>
-        <button className="btn btn-sm" onClick={() => void exportBrief('download')} disabled={!sum} title="导出 Markdown 审阅一页纸（范围、风险、文件列表）" data-testid="us-export-brief"><Icon name="file" size={13} /><span className="lbl">导出审阅一页纸</span></button>
-        <button className="btn btn-sm btn-ghost" onClick={() => void exportBrief('copy')} disabled={!sum} title="复制审阅一页纸到剪贴板" data-testid="us-copy-brief">复制一页纸</button>
+        <button className="btn btn-sm btn-primary" onClick={openViz} disabled={!canUseSummary || !sum?.stats.files} title="沿用当前审阅快照" data-testid="us-open-viz"><Icon name="tour" size={13} /><span className="lbl">{res?.tour?.groups.length ? '按路线读代码' : '在地图中看改动'}</span></button>
+        <button className="btn btn-sm" onClick={() => void exportBrief('download')} disabled={!canUseSummary} title="导出范围、风险、审阅进度和待修项（Markdown）" data-testid="us-export-brief"><Icon name="file" size={13} /><span className="lbl">导出审阅一页纸</span></button>
+        <button className="btn btn-sm btn-ghost" onClick={() => void exportBrief('copy')} disabled={!canUseSummary} title="复制审阅一页纸到剪贴板" data-testid="us-copy-brief">复制一页纸</button>
         </div>
       </div>
+      {active && <CrossReviewPanel key={active} repo={active} snapshot={canUseSummary ? res : null} saveNote={saveCrossNote}
+        openEvidence={(session, { id, evidence }) => void openArchived(session.id, id, evidence.file, evidence.side,
+          evidence.startLine, evidence.endLine, evidence.version.object)} />}
+      {archived && archived.repo === active && <ArchivedPreview preview={archived.preview} close={closeArchived} />}
+      {!!review.notes.length && <ReviewNotes notes={review.notes}
+        open={(n) => {
+          if (n.origin && n.side && n.line) {
+            const { sessionId, findingId, endLine } = n.origin
+            const ref = n.side === 'before' ? n.beforeRef : n.afterRef
+            return () => void openArchived(sessionId, findingId, n.path, n.side!, n.line!, endLine, ref)
+          }
+          const file = canUseSummary ? fileByRevision.get(n.revision) : undefined
+          if (!file) return
+          const path = n.side === 'before' ? file.oldPath ?? file.path : file.path
+          return () => void openFile({ file: path, line: n.line, side: n.side })
+        }}
+        resolve={(n) => updateReview((current) => resolveReviewNote(current, reviewNoteId(n)))} />}
       {!active ? <Empty icon="repo" title="还没有选择仓库" text="在左侧选择一个仓库，这里会用三步讲清楚它改了什么。" />
-        : !scope ? <Empty icon="branch" title="选两个不同的分支" text="「比较分支」需要基准和对比两个不同的分支，例如 main → 你的功能分支。" />
+        : !scope ? (k === 'range'
+          ? <Empty icon="compare" title="指定提交范围" text="输入起始提交或标签。结束提交默认为 HEAD。" />
+          : <Empty icon="branch" title="选两个不同的分支" text="选择基准分支和要审阅的分支。" />)
         : busy ? <Loading text={`正在分析改动… ${prog}`} />
-        : err ? <Empty icon="warn" tone="err" title="分析失败" text={err} action={{ label: '重试', onClick: () => void run() }} />
-        : sum && sum.stats.files === 0 ? <Empty icon="ok" title={k === 'working' ? '工作区很干净' : '这里没有改动'} text={k === 'working' ? '还没有未提交的改动。可以看看最新一次提交改了什么。' : '两侧内容相同，换个范围试试。'} action={k === 'working' ? { label: '看最新提交', onClick: () => setK('commit') } : { label: '看工作区改动', onClick: () => setK('working') }} />
+        : err ? <Empty icon="warn" tone="err" title="分析失败" text={err} action={res ? { label: '返回上次快照', onClick: clearError } : { label: '重试', onClick: () => void run() }} />
+        : res?.since && !sum?.stats.files ? <Empty icon="ok" title="自上次快照起没有新改动" text={`${res.beforeLabel} → ${res.afterLabel}`} />
+        : sum && sum.stats.files === 0 ? <Empty icon="ok" title={k === 'working' ? '工作区很干净' : k === 'staged' ? '暂存区没有改动' : '这里没有改动'} text={k === 'working' ? undefined : k === 'staged' ? '切换到工作区查看未暂存的内容。' : '两侧内容相同。'} action={k === 'working'
+          ? { label: '看最新提交', onClick: () => { setCommitScope({ kind: 'commit', sha: 'HEAD' }); setK('commit') } }
+          : { label: '看工作区改动', onClick: () => setK('working') }} />
         : sum && res && (
           <div className="us-body">
             <div className="us-main">
               <section className="us-card" data-testid="us-global">
-                <h3 title="整体统计，全部由静态分析得出">① 全局摘要</h3>
+                <h3 title="整体统计，全部由静态分析得出">{res.since ? '自上次快照起的改动' : '全局摘要'}</h3>
+                <div className="muted small" title={res.capturedAt ? new Date(res.capturedAt).toLocaleString() : undefined}>{res.beforeLabel} → {res.afterLabel}</div>
                 <p className="us-headline" data-testid="us-headline">{sum.headline.text} <ConfBadge c={sum.headline.confidence} /></p>
                 <div className="us-stats">
                   <span title="改动的文件数"><b>{sum.stats.files}</b> 文件</span>
@@ -208,7 +443,7 @@ export function SummaryView() {
                 </div>
               </section>
               <section className="us-card" data-testid="us-modules">
-                <h3 title="按架构组件归类的改动；点击只看该模块的文件">② 影响模块 <span className="muted small">{sum.modules.length} 个</span></h3>
+                <h3 title="按架构组件归类的改动；点击只看该模块的文件">影响模块 <span className="muted small">{sum.modules.length} 个</span></h3>
                 <div className="us-mods">
                   {sum.modules.map((m) => <button key={m.id} className={`us-mod st-${m.status}${modSel === m.id ? ' on' : ''}`} onClick={() => setModSel(modSel === m.id ? null : m.id)} title={`${m.layer} / ${m.name}：${STATUS_TXT[m.status]}，改了 ${m.changed} 个文件${m.blast ? `，最大影响面 ${m.blast}` : ''}。点击筛选下方文件`} data-testid="us-mod">
                     <span className="layer">{m.layer}</span><b>{m.name}</b><span className="muted small">{STATUS_TXT[m.status]} · {m.changed} 文件{m.blast ? ` · 影响 ${m.blast}` : ''}</span></button>)}
@@ -216,7 +451,14 @@ export function SummaryView() {
                 </div>
               </section>
               <section className="us-card" data-testid="us-files">
-                <h3 title="按影响面从大到小排列；点击查看改动内容">③ 逐文件 <span className="muted small">{clusteredFiles.length} 个{modSel && <> · <button className="link" onClick={() => setModSel(null)}>显示全部</button></>}{clusterSel && <> · <button className="link" onClick={() => setClusterSel(null)} data-testid="us-cluster-clear">清除聚类筛选</button></>}</span></h3>
+                <h3 title="按影响面从大到小排列；点击查看改动内容">逐文件审阅 <span className="muted small">{shownFiles.length} 个{modSel && <> · <button className="link" onClick={() => setModSel(null)}>清除模块筛选</button></>}{clusterSel && <> · <button className="link" onClick={() => setClusterSel(null)} data-testid="us-cluster-clear">清除聚类筛选</button></>}</span></h3>
+                <div className="us-review-bar">
+                  <span role="status">已读 {viewedPaths.length} / {sum.stats.files}</span>
+                  <progress aria-label="审阅进度" value={viewedPaths.length} max={sum.stats.files} />
+                  <input type="search" value={fileSearch} onChange={(e) => setFileSearch(e.target.value)} placeholder="筛选文件路径" aria-label="筛选文件路径" />
+                  <label><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> 只看未读</label>
+                  <button className="btn btn-sm" disabled={!openNext} onClick={openNext}>下一未读</button>
+                </div>
                 <div className="us-clusters" data-testid="us-clusters" title="按目录 / 作者 / AI 痕迹把改动文件归组，点击可筛选下方列表">
                   <span className="muted small">改动聚类{authorsBusy ? '（识别作者中…）' : ''}：</span>
                   {!clusters.length && <span className="muted small">暂无</span>}
@@ -230,15 +472,37 @@ export function SummaryView() {
                     </button>
                   ))}
                 </div>
-                <table className="us-table"><thead><tr><th>文件</th><th title="新增/删除/修改/移动">状态</th><th className="num" title="新增与删除的行数">行</th><th className="num" title="函数 新增/删除/修改">函数</th><th className="num" title="直接或间接引用此文件的文件数">影响面</th><th /></tr></thead>
-                  <tbody>{clusteredFiles.map((f) => <tr key={f.path} data-testid="us-file">
-                    <td><button className="link" onClick={() => void openFile({ file: f.path })} title="查看这个文件的改动">{f.path}</button>{f.hub && <span className="us-hot" title="热点文件：被很多文件引用，改动影响面大">热点</span>}</td>
+                {shownFiles.length ? <table className="us-table"><thead><tr><th>文件</th><th title="新增/删除/修改/移动">状态</th><th className="num" title="新增与删除的行数">行</th><th className="num" title="函数 新增/删除/修改">函数</th><th className="num" title="直接或间接引用此文件的文件数">影响面</th><th /></tr></thead>
+                  <tbody>{shownFiles.map((f) => <tr key={f.path} data-testid="us-file" className={pv?.file?.path === f.path ? 'us-file-active' : undefined}>
+                    <td><button className="link" onClick={() => void openFile({ file: f.path })} title="查看这个文件的改动" aria-current={pv?.file?.path === f.path ? 'true' : undefined}>{f.path}</button>{isViewed(review, fileByPath.get(f.path)) && <span className="us-file-viewed small">已读</span>}{f.hub && <span className="us-hot" title="热点文件：被很多文件引用，改动影响面大">热点</span>}</td>
                     <td className="nw"><span className={`us-st st-${f.status}`}>{STATUS_TXT[f.status]}</span></td><td className="num"><b className="ad">+{f.add}</b> <b className="rm">−{f.del}</b></td>
                     <td className="num">{f.fns ? `${f.fns[0]}/${f.fns[1]}/${f.fns[2]}` : '—'}</td><td className="num">{f.blast || '—'}</td>
-                    <td><button className="btn btn-xs btn-ghost" onClick={() => deep('impact', f.path)} title="在影响范围图中查看这个文件">影响图</button></td></tr>)}</tbody></table>
+                    <td>{impactPaths.has(`p:${f.path}`) && <button className="btn btn-xs btn-ghost" onClick={() => deep('impact', f.path)} title="查看引用这个文件的代码">影响图</button>}</td></tr>)}</tbody></table>
+                  : <p className="muted small">{onlyUnread && matchingFiles.length ? '筛选范围内没有未读文件。' : '没有符合筛选条件的文件。'}</p>}
               </section>
             </div>
-            {pv && <PreviewPane p={pv} onClose={() => setPv(null)} />}
+            {pv && <PreviewPane key={previewRequest.current} p={pv} onClose={() => { previewRequest.current++; setPv(null); writeLocal(positionKey, null) }}
+              onPage={(line) => {
+                if (pv.file) writeLocal(positionKey, { file: pv.file.path, revision: pv.file.revision, line: line.a ?? line.b, side: line.a ? 'after' : 'before' })
+              }}
+              actions={draftFile && revision && !pv.loading && !pv.error && <>
+                <div className="us-review-buttons">
+                  {pv.fullDiff
+                    ? <button className="btn btn-sm" onClick={() => updateReview((current) => setViewed(current, revision, !isViewed(current, draftFile)))}>
+                      {isViewed(review, draftFile) ? '撤销已读' : '标记已读'}
+                    </button>
+                    : <button className="btn btn-sm" onClick={() => void openFile({ file: draftFile.path })}>查看文件差异</button>}
+                  <button className="btn btn-sm btn-ghost" disabled={!openNext} onClick={openNext}>下一未读</button>
+                </div>
+                <ReviewNoteEditor note={noteFor} save={(text) => updateReview((current) => saveReviewNote(current, {
+                  revision, path: pv.anchor?.side === 'b' ? draftFile.oldPath ?? draftFile.path : draftFile.path,
+                  beforeRef: res.beforeRef, afterRef: res.afterRef,
+                  side: pv.anchor?.side === 'b' ? 'before' : pv.anchor ? 'after' : undefined,
+                  line: pv.anchor?.line,
+                  ...noteFor,
+                  text
+                }))} />
+              </>} />}
           </div>)}
     </div>
   )

@@ -3,6 +3,7 @@ import type { AppSettings, DiscoveredRepo, Project, RawRepo, RepoStatus, RepoSum
 import { app, errMsg, git } from './api'
 import { useToast } from './components/ui'
 import { projectFromList } from './lib/tree'
+import { WORK_PRESETS, loadProjectPreset, projectRepo, rememberProjectRepo, resetProjectPreset, saveProjectPreset, type ProjectPreset } from './lib/workPresets'
 
 import type { View } from './lib/nav'
 import { isWorkspaceView } from './lib/nav'
@@ -10,13 +11,18 @@ import { isWorkspaceView } from './lib/nav'
 /** Labels whose runs must not overlap for the same repo (value = lock group). */
 const EXCLUSIVE_GROUP: Record<string, string> = { '抓取': 'sync', '拉取': 'sync', '推送': 'sync', '变基拉取': 'sync', '提交': 'commit' }
 import { explainGitError, type GitFix } from './lib/gitErrors'
-import { fireAfterRunSuccess } from './lib/eventRulesRunner'
+import { fireAfterRunSuccess, notifyGitSuccess } from './lib/eventRulesRunner'
 export type { View }
 export type SidebarMode = 'tree' | 'flat' | 'status'
 
 interface Ctx {
   settings: AppSettings | null
   saveSettings: (s: AppSettings) => Promise<void>
+  preset: ProjectPreset | null
+  density: NonNullable<AppSettings['density']>
+  setDensity: (density: NonNullable<AppSettings['density']>) => void
+  setPreset: (choice: ProjectPreset | null) => void
+  resetPreset: () => void
   // projects
   projects: Project[]
   project: Project | null
@@ -54,7 +60,7 @@ interface Ctx {
   view: View
   setView: (v: View) => void
   busy: string | null
-  run: <T>(label: string, fn: () => Promise<T>, okText?: string) => Promise<T | undefined>
+  run: <T>(label: string, fn: () => Promise<T>, okText?: string, targetRepo?: string) => Promise<T | undefined>
   theme: 'dark' | 'light'
 }
 
@@ -78,6 +84,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
+  const [preset, setPresetState] = useState<ProjectPreset | null>(null)
   const [pinned, setPinned] = useState<string[]>([])
   const [recent, setRecent] = useState<string[]>([])
   const [active, setActiveState] = useState<string | null>(null)
@@ -125,7 +132,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setRecent(ws.recent ?? [])
       const p = projs.find((x) => x.id === pid)
       const all = p?.repos.filter((r) => r.initialized).map((r) => r.path) ?? []
-      const a = ws.active && all.includes(ws.active) ? ws.active : all[0] ?? null
+      const selected = p ? loadProjectPreset(p.id) : null
+      const a = projectRepo(p, ws.active)
+      setPresetState(selected)
+      if (selected && a) setViewState(p?.repos.find((repo) => repo.path === a)?.kind === 'bare' ? 'history' : WORK_PRESETS[selected.id].view)
       activeRef.current = a
       setActiveState(a)
       setLoaded(true)
@@ -135,6 +145,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!loaded) return
+    if (project && active && project.repos.some((repo) => repo.path === active && repo.initialized && !project.hidden.includes(active))) {
+      rememberProjectRepo(project.id, active)
+    }
     const t = setTimeout(() => { void app.setWorkspace({ repos, active, projects, activeProject: project?.id ?? null, pinned, recent }) }, 250)
     return () => clearTimeout(t)
   }, [loaded, repos, active, projects, project?.id, pinned, recent])
@@ -199,9 +212,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const m = settings?.autoFetchMinutes ?? 0
     if (!m) return
-    const t = setInterval(() => { if (activeRef.current) void git.fetch(activeRef.current).then(refresh).catch(() => undefined) }, m * 60000)
+    const t = setInterval(() => {
+      const repo = activeRef.current
+      const target = projectRef.current
+      if (repo) void git.fetch(repo).then(() => {
+        notifyGitSuccess('fetch', { repo, projectId: target?.id, projectRoot: target?.root, toast })
+        return refresh()
+      }).catch(() => undefined)
+    }, m * 60000)
     return () => clearInterval(t)
-  }, [settings?.autoFetchMinutes, refresh])
+  }, [settings?.autoFetchMinutes, refresh, toast])
 
   // ---------------------------------------------------------------- scanning + watching
   const startScan = useCallback((p: Project, sub?: string, quiet = false) => {
@@ -261,35 +281,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const rescan = useCallback((sub?: string) => { if (project) startScan(project, sub) }, [project, startScan])
   const cancelScan = useCallback(() => { if (scanIdRef.current) void window.api.cancelScan(scanIdRef.current) }, [])
 
+  const activateProject = useCallback((p?: Project) => {
+    const selection = p ? loadProjectPreset(p.id) : null
+    const a = projectRepo(p)
+    setActiveProjectId(p?.id ?? null)
+    setPresetState(selection)
+    activeRef.current = a
+    setActiveState(a)
+    setStatus(null)
+    setScope(null)
+    if (!a) setViewState('dashboard')
+    else if (p?.repos.find((repo) => repo.path === a)?.kind === 'bare') setViewState('history')
+    else if (selection) setViewState(WORK_PRESETS[selection.id].view)
+  }, [])
+
   const addProject = useCallback(async (root: string) => {
     const existing = projects.find((p) => p.root === root)
-    if (existing) { setActiveProjectId(existing.id); startScan(existing); return }
+    if (existing) { activateProject(existing); startScan(existing); return }
     const p: Project = { id: newId(), name: basename(root), root, repos: [], hidden: [] }
     setProjects((ps) => [...ps, p])
-    setActiveProjectId(p.id)
+    activateProject(p)
     armed.current.add(root)
-    setActiveState(null); activeRef.current = null
-    setViewState('dashboard')
     startScan(p)
-  }, [projects, startScan])
+  }, [projects, startScan, activateProject])
 
   const removeProject = useCallback((id: string) => {
     const p = projects.find((x) => x.id === id)
     if (p) void window.api.watchProject(p.root, false)
     setProjects((ps) => ps.filter((x) => x.id !== id))
-    if (project?.id === id) { const next = projects.find((x) => x.id !== id); setActiveProjectId(next?.id ?? null); const a = next?.repos.find((r) => r.initialized)?.path ?? null; activeRef.current = a; setActiveState(a) }
-  }, [projects, project?.id])
+    if (project?.id === id) activateProject(projects.find((x) => x.id !== id))
+  }, [projects, project?.id, activateProject])
 
   const renameProject = useCallback((id: string, name: string) => updateProject(id, (p) => ({ ...p, name })), [updateProject])
 
   const setActiveProject = useCallback((id: string) => {
-    setActiveProjectId(id)
     const p = projects.find((x) => x.id === id)
-    const a = p?.repos.find((r) => r.initialized && r.kind !== 'bare')?.path ?? null
-    activeRef.current = a
-    setActiveState(a)
-    setStatus(null)
-  }, [projects])
+    if (p) activateProject(p)
+  }, [projects, activateProject])
 
   // ---------------------------------------------------------------- repo list editing
   const addRepos = useCallback(async (paths: string[]) => {
@@ -329,14 +357,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { (window as unknown as { __gitloomSetView: (v: View) => void }).__gitloomSetView = (v: View) => setView(v) }, [setView])
 
   const saveSettings = useCallback(async (s: AppSettings) => { setSettings(await app.setSettings(s)) }, [])
+  const setPreset = useCallback((next: ProjectPreset | null) => {
+    if (!project) return
+    if (saveProjectPreset(project.id, next)) setPresetState(next)
+    else toast('err', '无法保存项目预设')
+  }, [project?.id, toast])
+  const resetPreset = useCallback(() => {
+    if (!project || !preset) return
+    if (resetProjectPreset(project.id, preset.id)) setPresetState({ id: preset.id })
+    else toast('err', '无法恢复项目预设')
+  }, [project?.id, preset, toast])
+  const density = preset ? preset.density ?? WORK_PRESETS[preset.id].density : settings?.density ?? 'comfortable'
+  const setDensity = useCallback((next: typeof density) => {
+    if (preset) setPreset({ ...preset, density: next })
+    else if (settings) void saveSettings({ ...settings, density: next })
+  }, [preset, settings, setPreset, saveSettings])
   useEffect(() => { (window as unknown as { __gitloomSaveSettings: typeof saveSettings }).__gitloomSaveSettings = saveSettings }, [saveSettings])
 
   // network/sync ops and commit are exclusive per repo: a double-click / Ctrl+Enter repeat while one is running is
   // ignored instead of spawning a second git process (which used to fail on index.lock or double-commit)
   const exclusive = useRef(new Map<string, string>())
-  const run = useCallback(async <T,>(label: string, fn: () => Promise<T>, okText?: string): Promise<T | undefined> => {
+  const run = useCallback(async <T,>(label: string, fn: () => Promise<T>, okText?: string, targetRepo?: string): Promise<T | undefined> => {
+    const repo = targetRepo ?? activeRef.current
+    const target = projectRef.current
     const group = EXCLUSIVE_GROUP[label]
-    const ek = group ? `${activeRef.current ?? ''}|${group}` : null
+    const ek = group ? `${repo ?? ''}|${group}` : null
     if (ek) {
       const cur = exclusive.current.get(ek)
       if (cur) { if (cur !== label) toast('info', `正在${cur}，完成后再${label}`); return undefined }
@@ -349,9 +394,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // 事件触发规则：成功拉取/推送/抓取/提交后异步执行（不阻塞、不抛回）
       fireAfterRunSuccess({
         label,
-        projectId: projectRef.current?.id,
-        projectRoot: projectRef.current?.root,
-        repo: activeRef.current,
+        projectId: target?.id,
+        projectRoot: target?.root,
+        repo,
         toast
       })
       return r
@@ -359,7 +404,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const raw = errMsg(e)
       const info = explainGitError(raw)
       if (!info) { toast('err', `${label}失败：${raw}`); return undefined }
-      const repo = activeRef.current
+      const canFix = target?.id === projectRef.current?.id && repo === activeRef.current
       const fixes: Partial<Record<GitFix, () => void>> = {
         retry: () => { void runRef.current(label, fn, okText) },
         pushSetUpstream: () => { if (repo) void runRef.current('推送', () => git.push(repo, { setUpstream: true }), '已推送并设置上游分支') },
@@ -370,7 +415,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         newBranch: () => setViewState('branches'),
         openRemotes: () => setViewState('branches')
       }
-      const doFix = info.fix ? fixes[info.fix] : undefined
+      const doFix = info.fix && canFix ? fixes[info.fix] : undefined
       toast('err', `${label}失败：${info.title}。${info.hint}`, doFix ? { label: info.fixLabel!, icon: 'chevron', onClick: doFix } : undefined)
       return undefined
     } finally {
@@ -385,10 +430,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const theme: 'dark' | 'light' = settings?.theme === 'system' ? (sysDark ? 'dark' : 'light') : (settings?.theme ?? 'dark')
 
   const value = useMemo<Ctx>(() => ({
-    settings, saveSettings, projects, project, setActiveProject, addProject, removeProject, renameProject, rescan, scan, cancelScan,
+    settings, saveSettings, preset, density, setDensity, setPreset, resetPreset, projects, project, setActiveProject, addProject, removeProject, renameProject, rescan, scan, cancelScan,
     repos, projectRepos, hideRepo, unhideRepo, pinned, togglePin, movePinned, recent, summaries, refreshSummaries, scope, setScope,
     sidebarMode, setSidebarMode, active, setActive, addRepos, removeRepo, status, refresh, refreshAll, tick, view, setView, busy, run, theme
-  }), [settings, saveSettings, projects, project, setActiveProject, addProject, removeProject, renameProject, rescan, scan, cancelScan,
+  }), [settings, saveSettings, preset, density, setDensity, setPreset, resetPreset, projects, project, setActiveProject, addProject, removeProject, renameProject, rescan, scan, cancelScan,
     repos, projectRepos, hideRepo, unhideRepo, pinned, togglePin, movePinned, recent, summaries, refreshSummaries, scope,
     sidebarMode, setSidebarMode, active, setActive, addRepos, removeRepo, status, refresh, refreshAll, tick, view, setView, busy, run, theme])
 

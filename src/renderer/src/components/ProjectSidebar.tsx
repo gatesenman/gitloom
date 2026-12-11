@@ -55,7 +55,7 @@ export function ProjectSidebar({ collapsed, onToggle }: { collapsed: boolean; on
   const typeBuf = useRef({ s: '', t: 0 })
   const dragFrom = useRef<number | null>(null)
   const [dragOver, setDragOver] = useState<number | null>(null)
-  const ROW_H = settings?.density === 'compact' ? 24 : 28
+  const ROW_H = ctx.density === 'compact' ? 24 : 28
 
   useEffect(() => { document.documentElement.style.setProperty('--sidebar-w', `${width}px`) }, [width])
 
@@ -384,7 +384,7 @@ export function ProjectSidebar({ collapsed, onToggle }: { collapsed: boolean; on
           </div>
         )}
       </>}
-      <div className={`tree ${settings?.density === 'compact' ? 'compact' : ''}`} ref={listRef} tabIndex={0} role="tree" aria-label="仓库树"
+      <div className={`tree ${ctx.density === 'compact' ? 'compact' : ''}`} ref={listRef} tabIndex={0} role="tree" aria-label="仓库树"
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} onKeyDown={onKey}
         onFocus={() => { if (!cursor && rows.length) setCursor(rows[0].id) }}>
         <div style={{ height: rows.length * ROW_H, position: 'relative' }}>

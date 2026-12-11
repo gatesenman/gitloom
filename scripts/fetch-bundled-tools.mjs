@@ -11,7 +11,7 @@ import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { pipeline } from 'stream/promises'
 import { createHash } from 'crypto'
-import { execSync } from 'child_process'
+import { execFileSync, execSync } from 'child_process'
 import https from 'https'
 import http from 'http'
 
@@ -83,9 +83,9 @@ async function fetchOcr() {
   mkdirSync(staging, { recursive: true })
   console.log(`[npm pack] ${OCR_PKG}@${OCR_VERSION}`)
   execSync(`npm pack ${OCR_PKG}@${OCR_VERSION} --pack-destination "${staging}"`, { stdio: 'inherit', cwd: staging })
-  const tgz = join(staging, `alibaba-group-ocr-win32-x64-${OCR_VERSION}.tgz`)
-  if (!existsSync(tgz)) throw new Error('npm pack did not produce expected tarball')
-  execSync(`tar xzf "${tgz}" -C "${staging}"`, { stdio: 'inherit' })
+  const tgz = `alibaba-group-ocr-win32-x64-${OCR_VERSION}.tgz`
+  if (!existsSync(join(staging, tgz))) throw new Error('npm pack did not produce expected tarball')
+  execFileSync('tar', ['xzf', tgz], { cwd: staging, stdio: 'inherit' })
   const packedExe = join(staging, 'package', 'bin', 'opencodereview.exe')
   if (!existsSync(packedExe)) throw new Error('opencodereview.exe missing in package')
   copyFileSync(packedExe, exe)

@@ -1,4 +1,5 @@
 // Shared types between main / preload / renderer.
+import type { ReviewCliSettings, ReviewPackSettings } from './review'
 
 export type FileStatusCode = 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?' | 'T' | '!'
 
@@ -268,6 +269,8 @@ export interface AISettings {
 export interface AppSettings {
   theme: 'dark' | 'light' | 'system'
   ai: AISettings
+  reviewClis?: ReviewCliSettings
+  reviewPacks?: ReviewPackSettings
   diffMode: 'split' | 'inline'
   /** collapse long unchanged regions in diffs (default true) */
   diffFoldUnchanged?: boolean

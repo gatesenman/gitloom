@@ -5,5 +5,5 @@
     "composite": true, "noEmit": true,
     "baseUrl": ".", "paths": { "@shared/*": ["src/shared/*"] }
   },
-  "include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "src/renderer/src/lib/**/*", "tests/**/*", "vitest.config.mts"]
+  "include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "src/renderer/src/api.ts", "src/renderer/src/lib/**/*", "src/renderer/src/ops/bulk.ts", "tests/**/*", "vitest.config.mts"]
 }

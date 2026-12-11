@@ -15,6 +15,8 @@ import { SequenceView } from '../components/viz/SequenceView'
 import { NodePanel, type VizSel } from '../components/viz/NodePanel'
 import { setElkFactory, type LayoutKind } from '../lib/vizLayout'
 import { takeViz, peekSoftViz, softParkViz, type VizHandoff } from '../lib/vizNav'
+import { WORK_PRESETS, presetStateKey, readLocal, writeLocal } from '../lib/workPresets'
+import { usePresetState } from '../lib/usePresetState'
 import { STATUS_SIGN } from '../lib/vizGraph'
 import { natCmp } from '../lib/codemap'
 import { CodeMapView, type CodeMapApi, type MapDisplay } from '../components/viz/CodeMapView'
@@ -90,8 +92,12 @@ function AICard({ ai, what, onRun, onCancel, onSettings }: { ai: AIState; what: 
 }
 
 export default function VizView() {
-  const { active, status, settings, setView, theme, view } = useApp()
+  const { active, status, settings, setView, theme, view, preset, project } = useApp()
   const knowledgeGraphOnly = view === 'architecture-graph'
+  const presetDefaults = preset ? WORK_PRESETS[preset.id] : null
+  const key = (name: string) => presetStateKey(project?.id ?? '', preset?.id ?? 'default', active ?? '', `viz.${knowledgeGraphOnly ? 'head.' : ''}${name}`)
+  const snapshotSlot = presetStateKey(project?.id ?? '', preset?.id ?? 'default', active ?? '', 'reviewSnapshot')
+  const scopeKey = key('scope')
   const toast = useToast()
   const menu = useMenu()
   // ---------------------------------------------------------------- scope
@@ -101,7 +107,7 @@ export default function VizView() {
   const [to, setTo] = useState('HEAD')
   const [base, setBase] = useState('')
   const [head, setHead] = useState('HEAD')
-  const [filter, setFilter] = useState('')
+  const [filter, setFilter] = usePresetState(key('filter'), '')
   const [commits, setCommits] = useState<{ sha: string; subject: string }[]>([])
   const [refs, setRefs] = useState<string[]>([])
   const [tags, setTags] = useState<string[]>([])
@@ -160,12 +166,15 @@ export default function VizView() {
       if (ctl.current !== c || c.signal.aborted) return
       pendingFocus.current = focusPath ? { id: r.id, nodeId: `p:${focusPath}` } : null
       setResult(r)
-      if (!knowledgeGraphOnly && r.capturedAt && !r.filter) softParkViz({ repo: active, scope: r.scope, snapshotId: r.id })
+      if (!knowledgeGraphOnly) {
+        writeLocal(scopeKey, r.scope)
+        if (r.capturedAt && !r.filter) softParkViz({ repo: active, scope: r.scope, snapshotId: r.id }, snapshotSlot)
+      }
     } catch (e) {
       if (ctl.current !== c) return
       setError((e as Error).name === 'AbortError' ? '已取消分析' : errMsg(e))
     } finally { if (ctl.current === c) { setRunning(false); setProg(null) } }
-  }, [active, knowledgeGraphOnly])
+  }, [active, knowledgeGraphOnly, scopeKey, snapshotSlot])
   const cancel = () => { ctl.current?.abort(); ctl.current = null; setRunning(false); setProg(null); setError('已取消分析') }
   const run = () => void analyze(scopeOf(), filter.trim())
   const applyHandoff = useCallback((h: VizHandoff) => {
@@ -187,13 +196,24 @@ export default function VizView() {
     if (!active || booted.current === active) return
     booted.current = active
     const tabHint = sessionStorage.getItem('gitloom.tab')
-    if (tabHint?.startsWith('viz-')) { const [, v, m] = tabHint.split('-'); if (v) setTab(v as VizViewId); if (m) setMode(m as CompareMode) }
-    const h = knowledgeGraphOnly ? null : takeViz(active) ?? peekSoftViz(active)
+    if (tabHint?.startsWith('viz-')) {
+      const [, v, m] = tabHint.split('-')
+      sessionStorage.removeItem('gitloom.tab')
+      if (v) setTab(v as VizViewId)
+      if (m) setMode(m as CompareMode)
+    }
+    const savedScope = readLocal<VizScope | null>(scopeKey, null)
+    const parked = peekSoftViz(active, snapshotSlot)
+    const matching = parked && (!savedScope || JSON.stringify(parked.scope) === JSON.stringify(savedScope)) && !filter ? parked : null
+    const h = knowledgeGraphOnly ? null : takeViz(active) ?? matching ?? (savedScope && { repo: active, scope: savedScope, filter })
     if (h) { applyHandoff(h); return }
     const clean = status?.headSha && !status.staged.length && !status.unstaged.length && !status.conflicted.length
-    if (clean || knowledgeGraphOnly) {
+    if (knowledgeGraphOnly || (clean && !presetDefaults)) {
       setKind('commit'); setSha('HEAD'); void analyze({ kind: 'commit', sha: 'HEAD' }, '')
-    } else { setKind('working'); void analyze({ kind: 'working' }, '') }
+    } else {
+      const kind = presetDefaults?.scope ?? 'working'
+      setKind(kind); void analyze({ kind }, filter.trim())
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active])
   useEffect(() => {
@@ -204,11 +224,11 @@ export default function VizView() {
   useEffect(() => () => ctl.current?.abort(), [])
 
   // ---------------------------------------------------------------- view state
-  const [tab, setTab] = usePersistentState<VizViewId>('gitloom.viz.tab', 'tour')
+  const [tab, setTab] = usePresetState<VizViewId>(key('tab'), knowledgeGraphOnly ? 'arch' : presetDefaults?.graph ?? readLocal('gitloom.viz.tab', 'tour'))
   useEffect(() => { if (knowledgeGraphOnly && tab !== 'arch') setTab('arch') }, [knowledgeGraphOnly, tab, setTab])
-  const [mode, setMode] = usePersistentState<CompareMode>('gitloom.viz.mode', 'side')
+  const [mode, setMode] = usePresetState<CompareMode>(key('mode'), readLocal('gitloom.viz.mode', 'side'))
   const [focusPref, setFocusPref] = useState<Partial<Record<VizViewId, boolean>>>({})
-  const [hops, setHops] = usePersistentState<number>('gitloom.viz.hops', 1)
+  const [hops, setHops] = usePresetState<number>(key('hops'), preset?.id === 'architecture' ? 2 : readLocal('gitloom.viz.hops', 1))
   const [search, setSearch] = useState('')
   const [searchIdx, setSearchIdx] = useState(0)
   const [sel, setSel] = useState<VizSel | null>(null)

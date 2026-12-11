@@ -70,7 +70,7 @@ export function StatusBadges({ agg, sum, repo, rolled }: { agg?: Agg; sum?: Repo
 }
 
 export interface RepoActionCtx {
-  run: <T>(label: string, fn: () => Promise<T>, okText?: string) => Promise<T | undefined>
+  run: <T>(label: string, fn: () => Promise<T>, okText?: string, targetRepo?: string) => Promise<T | undefined>
   togglePin: (p: string) => void
   pinned: string[]
   hideRepo: (p: string) => void
@@ -101,9 +101,9 @@ export function repoMenu(r: DiscoveredRepo, root: string, c: RepoActionCtx, gitA
   return [
     ...openItems(r.path),
     { sep: true },
-    { label: '抓取', icon: 'fetch', disabled: r.kind === 'bare' && false, onClick: () => c.run('抓取', () => gitApi.fetch(r.path), '抓取完成').then(done(r.path)) },
-    { label: '拉取', icon: 'pull', disabled: r.kind === 'bare', onClick: () => c.run('拉取', () => gitApi.pull(r.path), '拉取完成').then(done(r.path)) },
-    { label: '推送', icon: 'push', disabled: r.kind === 'bare', onClick: () => c.run('推送', () => gitApi.push(r.path), '推送完成').then(done(r.path)) },
+    { label: '抓取', icon: 'fetch', onClick: () => c.run('抓取', () => gitApi.fetch(r.path), '抓取完成', r.path).then(done(r.path)) },
+    { label: '拉取', icon: 'pull', disabled: r.kind === 'bare', onClick: () => c.run('拉取', () => gitApi.pull(r.path), '拉取完成', r.path).then(done(r.path)) },
+    { label: '推送', icon: 'push', disabled: r.kind === 'bare', onClick: () => c.run('推送', () => gitApi.push(r.path), '推送完成', r.path).then(done(r.path)) },
     { sep: true },
     { label: pinned ? '取消固定' : '固定到顶部', icon: pinned ? 'unpin' : 'pin', onClick: () => c.togglePin(r.path) },
     { label: '复制路径', icon: 'copy', onClick: () => copy(r.path) },

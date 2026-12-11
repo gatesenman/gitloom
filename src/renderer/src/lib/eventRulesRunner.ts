@@ -1,11 +1,12 @@
 /** Fire matching event rules after a successful git op — never throws into the git path. */
 import { SAFE_DEFAULT_CHECKS } from '@shared/health'
 import type { HealthReport } from '@shared/health'
+import type { WikiIngestResult } from '@shared/wiki'
 import {
   type TriggerEvent, type EventRule, type RuleRunStatus,
   eventFromRunLabel, rulesForEvent, ACTION_LABELS
 } from '@shared/eventRules'
-import { loadRules, patchLastRun } from './eventRulesStore'
+import { loadRules, patchLastRun, type EventRunRecord } from './eventRulesStore'
 
 export type ToastFn = (kind: 'ok' | 'err' | 'info', text: string) => void
 
@@ -15,6 +16,10 @@ export interface FireCtx {
   repo: string | null
   event: TriggerEvent
   toast?: ToastFn
+}
+
+export function notifyGitSuccess(event: TriggerEvent, ctx: Omit<FireCtx, 'event' | 'projectId'> & { projectId?: string | null }): void {
+  if (ctx.projectId && ctx.repo) void fireEventRules({ ...ctx, projectId: ctx.projectId, event })
 }
 
 function errMsg(e: unknown): string {
@@ -32,23 +37,20 @@ export function fireAfterRunSuccess(opts: {
   toast?: ToastFn
 }): void {
   const event = eventFromRunLabel(opts.label)
-  if (!event || !opts.projectId || !opts.repo) return
-  void fireEventRules({
-    projectId: opts.projectId,
-    projectRoot: opts.projectRoot,
-    repo: opts.repo,
-    event,
-    toast: opts.toast
-  })
+  if (event) notifyGitSuccess(event, opts)
 }
 
 let chain: Promise<void> = Promise.resolve()
 
 /** Queue rule runs so overlapping pull/push don't stampede health. */
 export function fireEventRules(ctx: FireCtx): Promise<void> {
+  return enqueue(() => runMatching(ctx))
+}
+
+function enqueue(run: () => Promise<void>): Promise<void> {
   const job = async () => {
     try {
-      await runMatching(ctx)
+      await run()
     } catch {
       /* never surface to git UI */
     }
@@ -57,20 +59,32 @@ export function fireEventRules(ctx: FireCtx): Promise<void> {
   return chain
 }
 
+export function retryEventRule(ctx: Omit<FireCtx, 'event' | 'repo'>, record: EventRunRecord): Promise<void> {
+  return enqueue(async () => {
+    const rule = loadRules(ctx.projectId).rules.find((r) => r.id === record.ruleId)
+    if (!rule?.enabled || rule.event !== record.event || rule.action !== record.action) return
+    await runAndRecord(rule, { ...ctx, repo: record.repo }, record.id)
+  })
+}
+
 async function runMatching(ctx: FireCtx): Promise<void> {
-  const { projectId, projectRoot, repo, event, toast } = ctx
+  const { projectId, repo, event } = ctx
   if (!repo) return
   const state = loadRules(projectId)
   const matched = rulesForEvent(state.rules, event)
   for (const rule of matched) {
-    const result = await runOne(rule, { projectId, projectRoot, repo })
-    patchLastRun(projectId, rule.id, { at: Date.now(), status: result.status, message: result.message })
-    if (result.status === 'err' && toast) {
-      toast('err', `事件规则「${rule.name || ACTION_LABELS[rule.action]}」失败：${result.message || '未知错误'}`)
-    }
+    await runAndRecord(rule, { ...ctx, repo })
   }
-  if (matched.length) {
-    try { window.dispatchEvent(new CustomEvent('gitloom:event-rules-changed', { detail: { projectId } })) } catch { /* */ }
+}
+
+async function runAndRecord(rule: EventRule, ctx: Omit<FireCtx, 'repo' | 'event'> & { repo: string }, retryOf?: string) {
+  const { projectId, repo, toast } = ctx
+  const result = await runOne(rule, ctx)
+  const lastRun = { at: Date.now(), status: result.status, message: result.message }
+  patchLastRun(projectId, rule.id, lastRun, { repo, rule, retryOf })
+  try { window.dispatchEvent(new CustomEvent('gitloom:event-rules-changed', { detail: { projectId } })) } catch { /* */ }
+  if (result.status === 'err') {
+    toast?.('err', `事件规则「${rule.name || ACTION_LABELS[rule.action]}」失败：${result.message || '未知错误'}`)
   }
 }
 
@@ -90,8 +104,7 @@ async function runOne(
 
 type Api = {
   healthRun?: (opts: unknown) => Promise<HealthReport>
-  wikiStatus?: (root: string, repo: string) => Promise<{ exists?: boolean; settings?: { enabledAuto?: boolean } }>
-  wikiIngest?: (root: string, repo: string, n: number) => Promise<{ message?: string }>
+  wikiIngest?: (root: string, repo: string, n: number, automatic: boolean) => Promise<WikiIngestResult>
 }
 
 function api(): Api {
@@ -114,22 +127,12 @@ async function runHealth(repo: string, projectRoot?: string | null): Promise<{ s
 async function runWiki(projectRoot: string | null | undefined, repo: string): Promise<{ status: RuleRunStatus; message?: string }> {
   if (!projectRoot) return { status: 'skip', message: '无项目根目录' }
   const a = api()
-  if (!a.wikiStatus || !a.wikiIngest) return { status: 'skip', message: '当前版本无 Wiki API' }
-  const st = await a.wikiStatus(projectRoot, repo)
-  if (!st?.exists) return { status: 'skip', message: '尚未建立项目 Wiki' }
-  const r = await a.wikiIngest(projectRoot, repo, 8)
-  return { status: 'ok', message: r?.message || '已轻量更新 Wiki' }
+  if (!a.wikiIngest) return { status: 'skip', message: '当前版本无 Wiki API' }
+  const r = await a.wikiIngest(projectRoot, repo, 8, true)
+  return { status: r.added ? 'ok' : 'skip', message: r.message }
 }
 
-function runLog(rule: EventRule, repo: string): { status: RuleRunStatus; message?: string } {
+function runLog(_rule: EventRule, repo: string): { status: RuleRunStatus; message?: string } {
   const base = repo.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || repo
-  const line = `${new Date().toLocaleString('zh-CN')} · ${rule.name} · ${base}`
-  try {
-    const key = 'gitloom.eventRules.runLog'
-    const prev = JSON.parse(localStorage.getItem(key) || '[]') as unknown
-    const list = Array.isArray(prev) ? prev.filter((x): x is string => typeof x === 'string') : []
-    list.unshift(line)
-    localStorage.setItem(key, JSON.stringify(list.slice(0, 100)))
-  } catch { /* */ }
   return { status: 'ok', message: `已记录：${base}` }
 }

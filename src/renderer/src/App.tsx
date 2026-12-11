@@ -190,7 +190,7 @@ function Shell() {
               <KeepHub active={view === 'knowledge'} label="架构与知识"><KnowledgeView /></KeepHub>
               <KeepHub active={view === 'quality'} label="质量把关"><QualityView /></KeepHub>
               {!autoView && view !== 'knowledge' && view !== 'quality' && (
-                view === 'allchanges' ? <CrossChanges /> : view === 'repos' ? <WorkspaceReposView /> : view === 'dashboard' || !active ? <Dashboard /> : (
+                view === 'allchanges' ? <CrossChanges /> : view === 'repos' ? <WorkspaceReposView /> : view === 'dashboard' || !active ? <Dashboard key={project?.id} /> : (
                   <>
                     {view === 'changes' && <ChangesView />}
                     {view === 'history' && <HistoryView mode="history" />}

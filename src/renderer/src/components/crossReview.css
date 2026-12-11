@@ -1,0 +1,23 @@
+.cross-review { border-bottom: 1px solid var(--border); padding: 8px 14px; min-height: 0; display: flex; flex-direction: column; font-size: 13px; }
+.cross-review[open] { max-height: 52%; }
+.cross-review summary { cursor: pointer; width: fit-content; font-weight: 650; }
+.cross-review > summary > span { margin-left: 8px; font-weight: 400; }
+.cross-review-content { display: grid; gap: 10px; overflow: auto; padding: 8px 2px 3px; }
+.cross-review-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.cross-review-row select { max-width: 100%; }
+.cross-review-row code, .cross-review-row button.mono { overflow-wrap: anywhere; white-space: normal; }
+.cross-review-setup, .cross-review-coverage { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.cross-review-setup fieldset { border: 0; margin: 6px 0; padding: 0; min-width: 0; }
+.cross-review-sources { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 6px 0; }
+.cross-review p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cross-review-runs, .cross-review-findings, .cross-review-coverage ul { display: grid; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.cross-review-runs > li, .cross-review-findings > li { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); min-width: 0; }
+.cross-review-findings .cross-review-coverage { margin-top: 8px; }
+.cross-review-coverage ul { max-height: 20vh; overflow: auto; margin-top: 6px; overflow-wrap: anywhere; }
+.cross-review-tag { border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; font-size: 11px; }
+.cross-review-tag[data-severity='critical'], .cross-review-tag[data-severity='high'] { color: var(--danger, #f85149); }
+.cross-review-tag[data-category='disputed'], .cross-review-tag[data-severity='medium'] { color: var(--warn, #bb8008); }
+.cross-review-tag[data-category='shared'] { color: var(--accent); }
+.cross-review-dialog { padding: 0; max-width: 90vw; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); color: var(--text); }
+.cross-review-dialog::backdrop { background: rgba(0, 0, 0, .48); }
+.cross-review-dialog .us-preview { width: min(850px, 88vw); min-width: 0; height: min(620px, 75vh); border: 0; }

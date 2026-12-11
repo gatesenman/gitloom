@@ -43,6 +43,7 @@ const api = {
   aiTest: (profile?: unknown, reqId?: string) => ipcRenderer.invoke('ai:test', profile, reqId) as Promise<{ text: string; ms: number; firstTokenMs: number; model: string }>,
   aiChat: (messages: unknown[], repo?: string, reqId?: string) => ipcRenderer.invoke('ai:chat', messages, repo, reqId),
   forgeDetect: (repo: string) => ipcRenderer.invoke('forge:detect', repo),
+  forgeCompareReview: (repo: string, sessionId: string, number: number) => ipcRenderer.invoke('forge:compareReview', repo, sessionId, number) as Promise<import('../shared/review').GitHubReviewComparison>,
   forgePRs: (repo: string) => ipcRenderer.invoke('forge:prs', repo),
   forgeIssues: (repo: string) => ipcRenderer.invoke('forge:issues', repo),
   forgeCreatePR: (repo: string, input: unknown) => ipcRenderer.invoke('forge:createPR', repo, input),

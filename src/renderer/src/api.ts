@@ -154,6 +154,7 @@ export const app = {
   aiChat: (messages: import('@shared/types').AIChatMessage[], repo?: string, onDelta?: (full: string) => void, signal?: AbortSignal) =>
     withStream((reqId) => window.api.aiChat(messages, repo, reqId) as Promise<string>, onDelta, signal),
   forgeDetect: (repo: string) => window.api.forgeDetect(repo) as Promise<import('@shared/types').ForgeRemote | null>,
+  forgeCompareReview: (repo: string, sessionId: string, number: number) => window.api.forgeCompareReview(repo, sessionId, number),
   forgePRs: (repo: string) => window.api.forgePRs(repo) as Promise<import('@shared/types').ForgePR[]>,
   forgeIssues: (repo: string) => window.api.forgeIssues(repo) as Promise<import('@shared/types').ForgeIssue[]>,
   forgeCreatePR: (repo: string, input: { title: string; body?: string; head: string; base: string; draft?: boolean }) => window.api.forgeCreatePR(repo, input) as Promise<import('@shared/types').ForgePR>

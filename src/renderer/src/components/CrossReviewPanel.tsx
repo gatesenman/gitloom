@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { REVIEW_CLIS, reviewSourceKey, type MergedReviewFinding, type ReviewCliId, type ReviewCliProbe, type ReviewFinding, type ReviewPack,
+import { REVIEW_CLIS, reviewSourceKey, type GitHubReviewComparison, type MergedReviewFinding, type ReviewCliId, type ReviewCliProbe, type ReviewFinding, type ReviewPack,
   type ReviewRun, type ReviewSession, type ReviewSessionSummary, type ReviewSeverity, type ReviewSource, type ReviewTarget, type StartReview } from '@shared/review'
 import type { VizResult } from '@shared/viz'
-import { crossReview, errMsg } from '../api'
+import { app, crossReview, errMsg } from '../api'
 import './crossReview.css'
 
 const runLabel: Record<ReviewRun['status'], string> = {
@@ -15,6 +15,45 @@ const categoryLabel = { shared: '共同发现', single: '单方发现', disputed
 const sourceLabel = (s: ReviewSource) => `${s.profileName} · ${s.vendor} / ${s.model || '未选模型'}${s.pack ? ' · ' + s.pack.name : ''}`
 const executionLabel = { model: '模型 API', 'native-cli': '原生 CLI', import: '报告导入' } as const
 const rangeLabel = (s: ReviewSessionSummary) => `${s.beforeRef.slice(0, 8)} → ${s.afterRef.slice(0, 8)}`
+
+function GitHubDeliveryCheck({ repo, session }: { repo: string; session: ReviewSession }) {
+  const [number, setNumber] = useState('')
+  const [result, setResult] = useState<GitHubReviewComparison>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const prNumber = Number(number.trim())
+  const valid = /^\d+$/.test(number.trim()) && Number.isSafeInteger(prNumber) && prNumber > 0
+  const check = async () => {
+    if (!valid || busy) return
+    setBusy(true); setResult(undefined); setError('')
+    try { setResult(await app.forgeCompareReview(repo, session.id, prNumber)) }
+    catch (e) { setError(errMsg(e)) }
+    finally { setBusy(false) }
+  }
+  return <details className="cross-review-setup">
+    <summary>核对 GitHub PR 版本和检查项</summary>
+    <p className="muted small">输入当前仓库的 PR 编号，核对本轮审阅与远端版本。只读取 GitHub，不提交意见或修改代码。</p>
+    <form className="cross-review-row" onSubmit={(e) => { e.preventDefault(); void check() }}>
+      <label>GitHub PR 编号 <input inputMode="numeric" value={number} disabled={busy}
+        onChange={(e) => { setNumber(e.target.value); setResult(undefined); setError('') }} /></label>
+      <button type="submit" className="btn btn-xs" disabled={!valid || busy}>{busy ? '核对中…' : '核对最新版本'}</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {result && <>
+      <p role="status">
+        {result.version === 'match' ? '版本一致（不代表已批准或全部已审）' :
+          result.version === 'stale' ? '版本不一致，请用最新 PR 范围重新审阅' : '无法核对（本地工作区、暂存区或 GitHub 未提供共同祖先）'}
+        {' · '}<button type="button" className="btn btn-xs btn-ghost" onClick={() => window.api.openExternal(result.url)}>打开 #{result.number} {result.title}</button>
+      </p>
+      <p className="muted small">本地 {rangeLabel(session)} · 远端基线 {result.baseSha.slice(0, 8)} · 共同祖先 {result.mergeBaseSha?.slice(0, 8) ?? '未核对'} · 远端 HEAD {result.headSha.slice(0, 8)}</p>
+      <div className="small">{!result.checks ? '无法读取检查项（请核对 GitHub Checks 读取权限）'
+        : !result.checks.total ? '该 HEAD 没有 GitHub Check Runs' : <>
+          <p>GitHub 检查项（显示 {result.checks.items.length} / {result.checks.total}）</p>
+          <ul>{result.checks.items.map((item) => <li key={item.id}>{item.name} · {item.conclusion ?? item.status}</li>)}</ul>
+        </>}</div>
+    </>}
+  </details>
+}
 
 export function CrossReviewPanel({ repo, snapshot, openEvidence, saveNote }: {
   repo: string
@@ -185,6 +224,7 @@ export function CrossReviewPanel({ repo, snapshot, openEvidence, saveNote }: {
       {shownId && !current && !error && <p role="status" className="small">正在读取审阅会话…</p>}
       {current && <ReviewResults key={current.id} session={current} active={current.snapshotKey === snapshot?.key}
         act={act} openEvidence={(f) => openEvidence(current, f)} saveNote={(f) => saveNote(current, f)} />}
+      {current && <GitHubDeliveryCheck key={`${repo}:${current.id}`} repo={repo} session={current} />}
     </div>}
   </details>
 }

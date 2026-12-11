@@ -1,5 +1,6 @@
 // GitHub + GitLab REST helpers. Tokens come from settings (encrypted at rest).
 import type { ForgeIssue, ForgeKind, ForgePR, ForgeRemote, ForgeSettings } from '../shared/types'
+import type { GitHubReviewComparison, ReviewSessionSummary } from '../shared/review'
 
 function parseRemoteUrl(url: string): ForgeRemote | null {
   // git@github.com:owner/repo.git  |  https://github.com/owner/repo.git
@@ -28,6 +29,7 @@ export function detectForge(remotes: { name: string; fetchUrl: string }[]): Forg
 async function gh(token: string, path: string, init: RequestInit = {}, host = 'api.github.com'): Promise<unknown> {
   if (!token) throw new Error('未配置 GitHub Token（设置 → Forge）')
   const r = await fetch(`https://${host}${path}`, {
+    signal: AbortSignal.timeout(15_000),
     ...init,
     headers: {
       Accept: 'application/vnd.github+json',
@@ -140,6 +142,45 @@ export async function listIssues(forge: ForgeRemote, settings: ForgeSettings): P
     url: i.web_url as string, author: (i.author as { username: string })?.username ?? '',
     labels: ((i.labels as string[]) ?? []), updatedAt: i.updated_at as string
   }))
+}
+
+const githubSha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
+
+export async function compareGitHubReview(
+  forge: ForgeRemote, token: string, number: number,
+  review: Pick<ReviewSessionSummary, 'scope' | 'beforeRef' | 'afterRef'>
+): Promise<GitHubReviewComparison> {
+  if (forge.kind !== 'github' || forge.host.toLowerCase() !== 'github.com' ||
+    !/^[\w-]+$/.test(forge.owner) || !/^[\w.-]+$/.test(forge.repo) || forge.repo === '.' || forge.repo === '..') {
+    throw new Error('版本核对仅支持 github.com 仓库')
+  }
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error('请输入有效的 GitHub PR 编号')
+  const repoPath = `/repos/${forge.owner}/${forge.repo}`
+  const pr = await gh(token, `${repoPath}/pulls/${number}`) as { title?: string; base?: { sha?: string }; head?: { sha?: string } }
+  const baseSha = pr.base?.sha
+  const headSha = pr.head?.sha
+  if (!githubSha(baseSha) || !githubSha(headSha)) throw new Error('GitHub 未返回可核对的提交 SHA')
+
+  const committed = review.scope.kind !== 'working' && review.scope.kind !== 'staged' &&
+    githubSha(review.beforeRef) && githubSha(review.afterRef)
+  const comparison = committed && review.afterRef === headSha
+    ? gh(token, `${repoPath}/compare/${baseSha}...${headSha}?per_page=1`).then((data) => {
+      const sha = (data as { merge_base_commit?: { sha?: string } } | null)?.merge_base_commit?.sha
+      return githubSha(sha) ? sha : undefined
+    }).catch(() => undefined)
+    : Promise.resolve(undefined)
+  const [mergeBaseSha, checks] = await Promise.all([
+    comparison,
+    gh(token, `${repoPath}/commits/${headSha}/check-runs?per_page=100&filter=latest`).then((data) => {
+      const result = data as { total_count: number; check_runs: NonNullable<GitHubReviewComparison['checks']>['items'] } | null
+      if (!result || !Array.isArray(result.check_runs) || !Number.isSafeInteger(result.total_count)) return undefined
+      return { total: result.total_count, items: result.check_runs.map(({ id, name, status, conclusion }) => ({ id, name, status, conclusion })) }
+    }).catch(() => undefined)
+  ])
+  const version = !committed ? 'unverified' : review.afterRef !== headSha ? 'stale'
+    : !mergeBaseSha ? 'unverified' : review.beforeRef === mergeBaseSha ? 'match' : 'stale'
+  return { number, title: pr.title ?? '', url: `https://github.com/${forge.owner}/${forge.repo}/pull/${number}`,
+    headSha, baseSha, mergeBaseSha, version, checks }
 }
 
 export { parseRemoteUrl }

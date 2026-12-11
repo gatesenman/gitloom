@@ -23,7 +23,7 @@ import { VizPool } from './viz/pool'
 import { gitSpawn } from './viz/local'
 import type { VizRequest } from '../shared/viz'
 import { splitArgs } from './git/parse'
-import { detectForge, listPRs, createPR, listIssues } from './forge'
+import { compareGitHubReview, detectForge, listPRs, createPR, listIssues } from './forge'
 import type { AIAction, AppSettings, WorkspaceState, AIChatMessage, AIProfile } from '../shared/types'
 import * as wiki from './wiki'
 import { collectWikiCommits } from './wikiGit'
@@ -332,6 +332,11 @@ function registerIpc(): void {
     return target
   })
   ipcMain.handle('forge:detect', async (_e, repo: string) => detectForge(await git.remotes(repo)))
+  ipcMain.handle('forge:compareReview', async (_e, repo: string, sessionId: string, number: number) => {
+    const f = detectForge(await git.remotes(repo))
+    if (!f) throw new Error('无法识别远程 Forge')
+    return compareGitHubReview(f, store.settings.forge?.githubToken ?? '', number, await review.get(repo, sessionId))
+  })
   ipcMain.handle('forge:prs', async (_e, repo: string) => {
     const f = detectForge(await git.remotes(repo)); if (!f) throw new Error('无法识别远程 Forge（需要 GitHub / GitLab origin）')
     return listPRs(f, store.settings.forge ?? { githubToken: '', gitlabToken: '', gitlabBaseUrl: 'https://gitlab.com' })

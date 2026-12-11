@@ -93,6 +93,17 @@ export interface ReviewSessionSummary {
   afterRef: string
 }
 
+export interface GitHubReviewComparison {
+  number: number
+  title: string
+  url: string
+  headSha: string
+  baseSha: string
+  mergeBaseSha?: string
+  version: 'match' | 'stale' | 'unverified'
+  checks?: { items: { id: number; name: string; status: string; conclusion: string | null }[]; total: number }
+}
+
 export interface ReviewSession extends ReviewSessionSummary {
   totalFiles: number
   files: { path: string; oldPath?: string }[]

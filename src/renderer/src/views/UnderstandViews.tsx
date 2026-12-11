@@ -14,6 +14,8 @@ import { buildReviewBrief, downloadTextFile, reviewBriefFilename } from '../lib/
 import { parsePatch, type PatchLine } from '../lib/patchLines'
 import { fileReviewKey, isViewed, readFileReview, resolveReviewNote, saveReviewNote, setViewed, type FileReview } from '../lib/fileReview'
 import { ReviewNoteEditor, ReviewNotes } from '../components/ReviewNotes'
+import { WORK_PRESETS, presetStateKey, readLocal, writeLocal } from '../lib/workPresets'
+import { usePresetState } from '../lib/usePresetState'
 
 const CONF: Record<Confidence, { label: string; tip: string }> = {
   high: { label: '高', tip: '置信度高：有源码依赖或统计数据直接佐证' },
@@ -44,7 +46,7 @@ type Preview = {
 
 const DIFF_PAGE_SIZE = 300
 
-function PreviewLines({ lines, anchor }: { lines: PatchLine[]; anchor?: Preview['anchor'] }) {
+function PreviewLines({ lines, anchor, onPage }: { lines: PatchLine[]; anchor?: Preview['anchor']; onPage?: (line: PatchLine) => void }) {
   const index = anchor ? lines.findIndex((l) => l[anchor.side] === anchor.line) : -1
   const [page, setPage] = useState(() => Math.max(0, Math.floor(index / DIFF_PAGE_SIZE)))
   const code = useRef<HTMLDivElement>(null)
@@ -55,6 +57,11 @@ function PreviewLines({ lines, anchor }: { lines: PatchLine[]; anchor?: Preview[
     target.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
   }, [page])
   const start = page * DIFF_PAGE_SIZE
+  const navigate = (next: number) => {
+    setPage(next)
+    const line = lines.slice(next * DIFF_PAGE_SIZE, (next + 1) * DIFF_PAGE_SIZE).find((l) => l.a || l.b)
+    if (line) onPage?.(line)
+  }
   return <>
     <div className="us-code-legend"><span>原行</span><span>新行</span></div>
     <div className="us-code" ref={code}>{lines.slice(start, start + DIFF_PAGE_SIZE).map((l, i) => {
@@ -62,19 +69,19 @@ function PreviewLines({ lines, anchor }: { lines: PatchLine[]; anchor?: Preview[
       return <div key={start + i} ref={focused ? target : undefined} className={`ln ln-${l.t}${focused ? ' ln-target' : ''}`}><span className="no">{l.b ?? ''}</span><span className="no">{l.a ?? ''}</span><span className="sign">{l.t === '@' ? '' : l.t}</span>{l.text}</div>
     })}</div>
     {pages > 1 && <nav className="us-diff-pages" aria-label="差异分页">
-      <button className="btn btn-sm btn-ghost" disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
+      <button className="btn btn-sm btn-ghost" disabled={page === 0} onClick={() => navigate(page - 1)}>上一页</button>
       <span className="small muted" aria-live="polite">{page + 1} / {pages}</span>
-      <button className="btn btn-sm btn-ghost" disabled={page === pages - 1} onClick={() => setPage(page + 1)}>下一页</button>
+      <button className="btn btn-sm btn-ghost" disabled={page === pages - 1} onClick={() => navigate(page + 1)}>下一页</button>
     </nav>}
   </>
 }
 
-function PreviewPane({ p, onClose, actions }: { p: Preview; onClose: () => void; actions?: React.ReactNode }) {
+function PreviewPane({ p, onClose, actions, onPage }: { p: Preview; onClose: () => void; actions?: React.ReactNode; onPage?: (line: PatchLine) => void }) {
   return (
     <div className="us-preview" data-testid="us-preview">
       <div className="us-preview-h"><Icon name="file" size={13} /><b title={p.title}>{p.title}</b><div className="flex1" /><button className="btn btn-sm btn-ghost" onClick={onClose} aria-label="关闭预览">✕</button></div>
       {p.loading ? <div className="us-pad"><Spinner /> 读取代码…</div> : p.error ? <div className="us-pad err">{p.error}</div>
-        : p.lines?.length ? <PreviewLines lines={p.lines} anchor={p.anchor} />
+        : p.lines?.length ? <PreviewLines lines={p.lines} anchor={p.anchor} onPage={onPage} />
         : <pre className="us-code us-pad">{p.text || '（没有差异内容）'}</pre>}
       {actions && <div className="us-review-actions">{actions}</div>}
     </div>
@@ -133,16 +140,18 @@ function CommitScopeForm({ scope, onApply }: {
 }
 
 export function SummaryView() {
-  const { active, setView } = useApp()
+  const { active, setView, project, preset } = useApp()
   const toast = useToast()
-  const [k, setK] = usePersistentState<ScopeK>('gitloom.summary.scope', 'working')
-  const [previous] = useState(() => active ? peekSoftViz(active) : null)
-  const [commitScope, setCommitScope] = useState<Extract<VizScope, { kind: 'commit' }>>(() =>
+  const key = (name: string) => presetStateKey(project?.id ?? '', preset?.id ?? 'default', active ?? '', `summary.${name}`)
+  const [k, setK] = usePresetState<ScopeK>(key('scope'), preset ? WORK_PRESETS[preset.id].scope : readLocal('gitloom.summary.scope', 'working'))
+  const snapshotSlot = presetStateKey(project?.id ?? '', preset?.id ?? 'default', active ?? '', 'reviewSnapshot')
+  const [previous] = useState(() => active ? peekSoftViz(active, snapshotSlot) : null)
+  const [commitScope, setCommitScope] = usePresetState<Extract<VizScope, { kind: 'commit' }>>(key('commit'),
     previous?.scope.kind === 'commit' ? previous.scope : { kind: 'commit', sha: 'HEAD' })
-  const [rangeScope, setRangeScope] = useState<Extract<VizScope, { kind: 'range' }>>(() =>
+  const [rangeScope, setRangeScope] = usePresetState<Extract<VizScope, { kind: 'range' }>>(key('range'),
     previous?.scope.kind === 'range' ? previous.scope : { kind: 'range', from: '', to: 'HEAD' })
-  const [base, setBase] = useState(() => previous?.scope.kind === 'refs' ? previous.scope.base : '')
-  const [head, setHead] = useState(() => previous?.scope.kind === 'refs' ? previous.scope.head : '')
+  const [base, setBase] = usePresetState(key('base'), previous?.scope.kind === 'refs' ? previous.scope.base : '')
+  const [head, setHead] = usePresetState(key('head'), previous?.scope.kind === 'refs' ? previous.scope.head : '')
   const [branches, setBranches] = useState<BranchInfo[]>([])
   useEffect(() => {
     if (!active) return
@@ -156,7 +165,7 @@ export function SummaryView() {
       setBase((v) => b.some((x) => x.name === v) ? v : (main && main !== cur ? main : b.find((x) => !x.remote && x.name !== cur)?.name ?? ''))
     }).catch(() => { if (alive) setBranches([]) })
     return () => { alive = false }
-  }, [active])
+  }, [active, setHead, setBase])
   const scope: VizScope | null = useMemo(() => {
     if (k === 'working' || k === 'staged') return { kind: k }
     if (k === 'commit') return commitScope
@@ -181,14 +190,16 @@ export function SummaryView() {
     }
   }
   useEffect(() => {
-    if (active && scope && res) softParkViz({ repo: active, scope, snapshotId: res.id })
-  }, [active, res, scope])
+    if (active && scope && res) softParkViz({ repo: active, scope, snapshotId: res.id }, snapshotSlot)
+  }, [active, res, scope, snapshotSlot])
   const sum: ChangeSummary | null = useMemo(() => (res ? buildSummary(res) : null), [res])
   const fileByPath = useMemo(() => new Map(res?.files.map((f) => [f.path, f])), [res])
   const fileByRevision = useMemo(() => new Map(res?.files.map((f) => [f.revision, f])), [res])
   const viewedPaths = res?.files.filter((f) => isViewed(review, f)).map((f) => f.path) ?? []
-  const [onlyUnread, setOnlyUnread] = useState(false)
-  const [fileSearch, setFileSearch] = useState('')
+  const [onlyUnread, setOnlyUnread] = usePresetState(key('unread'), preset ? WORK_PRESETS[preset.id].onlyUnread : false)
+  const [fileSearch, setFileSearch] = usePresetState(key('filter'), '')
+  const positionKey = key(`position.${JSON.stringify(scope)}`)
+  const restoredPosition = useRef('')
   const [pv, setPv] = useState<Preview | null>(null)
   const previewRequest = useRef(0)
   const aiRequest = useRef<AbortController | null>(null)
@@ -209,6 +220,7 @@ export function SummaryView() {
     const show = (p: Preview) => { if (previewRequest.current === request) setPv(p) }
     const f = (e.side === 'before' && res.files.find((x) => x.oldPath === e.file)) || fileByPath.get(e.file)
     const side = e.side ?? (f?.status === 'D' ? 'before' : 'after')
+    if (f) writeLocal(positionKey, { file: f.path, revision: f.revision, line: e.line, side })
     const anchor = e.line ? { side: side === 'before' ? 'b' as const : 'a' as const, line: e.line } : undefined
     const title = e.line ? `${e.file}:${e.line}（${side === 'before' ? '改动前' : '改动后'}）`
       : f?.oldPath ? `${f.oldPath} → ${f.path}` : e.file
@@ -227,10 +239,20 @@ export function SummaryView() {
       const s = await viz.snippet(res.id, { [side]: { file, line: Math.max(1, line - 4), endLine: line + 16 } })
       show({ title, file: f, anchor, lines: s.lines.map((l) => ({ ...l, t: ' ' })) })
     } catch (x) { show({ title, file: f, error: errMsg(x) }) }
-  }, [res, fileByPath])
+  }, [res, fileByPath, positionKey])
+  useEffect(() => {
+    if (!res || restoredPosition.current === positionKey) return
+    restoredPosition.current = positionKey
+    const saved = readLocal<{ file: string; revision: string; line?: number; side?: Evidence['side'] } | null>(positionKey, null)
+    const file = saved && fileByPath.get(saved.file)
+    if (!saved || !file) return
+    const same = saved.revision === file.revision
+    if (same && saved.side === 'before') void openFile({ file: file.oldPath ?? file.path, line: saved.line, side: 'before' })
+    else void openFile({ file: file.path, line: same ? saved.line : undefined })
+  }, [res, fileByPath, openFile, positionKey])
   const deep = (tab: VizViewId, focusPath?: string) => {
     if (!res) return
-    parkViz({ repo: res.repo, scope: res.scope, snapshotId: res.id, tab, focusPath })
+    parkViz({ repo: res.repo, scope: res.scope, snapshotId: res.id, tab, focusPath }, snapshotSlot)
     setView('viz')
   }
   const openViz = () => deep(res?.tour?.groups.length ? 'tour' : 'map')
@@ -410,7 +432,10 @@ export function SummaryView() {
                   : <p className="muted small">{onlyUnread && matchingFiles.length ? '筛选范围内没有未读文件。' : '没有符合筛选条件的文件。'}</p>}
               </section>
             </div>
-            {pv && <PreviewPane key={previewRequest.current} p={pv} onClose={() => { previewRequest.current++; setPv(null) }}
+            {pv && <PreviewPane key={previewRequest.current} p={pv} onClose={() => { previewRequest.current++; setPv(null); writeLocal(positionKey, null) }}
+              onPage={(line) => {
+                if (pv.file) writeLocal(positionKey, { file: pv.file.path, revision: pv.file.revision, line: line.a ?? line.b, side: line.a ? 'after' : 'before' })
+              }}
               actions={draftFile && revision && !pv.loading && !pv.error && <>
                 <div className="us-review-buttons">
                   {pv.fullDiff

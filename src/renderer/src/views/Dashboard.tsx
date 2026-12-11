@@ -36,7 +36,7 @@ export default function Dashboard() {
   const listRef = useRef<HTMLDivElement>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewH, setViewH] = useState(500)
-  const ROW_H = settings?.density === 'compact' ? 32 : 40
+  const ROW_H = ctx.density === 'compact' ? 32 : 40
 
   const root = project?.root ?? ''
   const scoped = useMemo(() => {

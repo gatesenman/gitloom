@@ -17,6 +17,7 @@ export function isDangerous(cmd: string): boolean {
 
 /** Pure preflight: return a skip result when the op should not run, else null. */
 export function bulkSkip(op: BulkOp, sum: Pick<RepoSummary, 'upstream' | 'detached' | 'ahead' | 'changes' | 'conflicts' | 'operation'> | undefined, p: BulkParams = {}): BulkSkipResult | null {
+  if (op === 'stash' && sum?.conflicts) return { state: 'skip', message: '存在冲突' }
   if (sum?.operation && op !== 'fetch' && op !== 'command') return { state: 'skip', message: `Git 操作进行中：${sum.operation}` }
   if (op === 'pull') {
     if (!sum?.upstream) return { state: 'skip', message: '没有上游分支' }
@@ -27,10 +28,7 @@ export function bulkSkip(op: BulkOp, sum: Pick<RepoSummary, 'upstream' | 'detach
     if (!sum?.upstream && !p.setUpstream) return { state: 'skip', message: '没有上游分支（可勾选“自动设置上游”）' }
     if (sum?.upstream && !sum.ahead) return { state: 'skip', message: '没有待推送的提交' }
   }
-  if (op === 'stash') {
-    if (!sum?.changes) return { state: 'skip', message: '没有改动' }
-    if (sum.conflicts) return { state: 'skip', message: '存在冲突' }
-  }
+  if (op === 'stash' && !sum?.changes) return { state: 'skip', message: '没有改动' }
   return null
 }
 

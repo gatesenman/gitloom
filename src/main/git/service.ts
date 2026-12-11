@@ -625,6 +625,11 @@ export class GitService {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) || !(await this.stashes(repo)).some((entry) => entry.sha === sha)) {
       throw new Error('原储藏已不存在')
     }
+    const base = (await this.out(repo, ['rev-parse', `${sha}^1`])).trim()
+    const status = await this.status(repo)
+    if (status.headSha !== base || status.operation || status.staged.length || status.unstaged.length || status.conflicted.length) {
+      throw new Error('当前提交或工作区已变化，请在干净工作区切回储藏时的提交后重试')
+    }
     // Apply the immutable object. Removing a reflog position could drop a different stash in another worktree.
     await this.git(repo, ['stash', 'apply', '--index', sha])
   }

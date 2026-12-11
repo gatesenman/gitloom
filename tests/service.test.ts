@@ -38,9 +38,13 @@ describe('GitService', () => {
     await git.stashPush(repo, 'newer')
     const before = await git.stashes(repo)
     expect(before[0].sha).not.toBe(sha)
+    write(repo, 'a.txt', 'unsaved after stash\n')
+    await expect(git.recoverStash(repo, sha!)).rejects.toThrow('工作区已变化')
+    await git.stashPush(repo, 'another recovery point')
+    const ready = await git.stashes(repo)
     await git.recoverStash(repo, sha!)
     expect(sh(repo, 'show', ':a.txt').trim()).toBe('first change')
-    expect(await git.stashes(repo)).toEqual(before)
+    expect(await git.stashes(repo)).toEqual(ready)
   })
 
   it('refuses cross-repo commit undo after the index changes', async () => {

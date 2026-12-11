@@ -1,7 +1,7 @@
 // Bulk operations across many repositories: safe defaults, concurrency-limited, per-repo results, undo data.
 import type { RepoStatus } from '@shared/types'
 import { app, errMsg, git } from '../api'
-import { pool } from '../components/ui'
+import { pool } from '../lib/pool'
 import { pullSummary, shortGitError } from '../lib/gitErrors'
 import { OP_LABEL, isDangerous, bulkSkip, type BulkOp, type BulkParams } from '../lib/bulkLogic'
 import { notifyGitSuccess, type ToastFn } from '../lib/eventRulesRunner'

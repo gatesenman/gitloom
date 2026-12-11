@@ -50,6 +50,28 @@ describe('bulk Git events', () => {
     expect(git).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    [['upstream', 'origin'], 'origin'],
+    [['upstream'], 'upstream'],
+    [['upstream', 'mirror'], undefined]
+  ] as const)('sets upstream safely with remote names %j', async (names, remote) => {
+    const git = vi.fn(async (method: string, _repo: string, _params?: unknown) => {
+      if (method === 'status') return { ...st, upstream: null }
+      if (method === 'remotes') return names.map((name) => ({ name }))
+      return 'done'
+    })
+    vi.stubGlobal('window', { api: { git } })
+    const repo = '/p/a'
+    const result = await runBulk('push', [repo], { setUpstream: true }, opts())
+    if (remote) {
+      expect(result[repo].state).toBe('ok')
+      expect(git).toHaveBeenCalledWith('push', repo, { remote, branch: 'main', setUpstream: true })
+    } else {
+      expect(result[repo].state).toBe('err')
+      expect(git.mock.calls.map(([method]) => method)).toEqual(['status', 'remotes'])
+    }
+  })
+
   it('retries only the failed automation action and links the new record to its error', async () => {
     const wikiIngest = vi.fn().mockRejectedValueOnce(new Error('Wiki unavailable')).mockResolvedValue({ added: 1, message: 'saved' })
     vi.stubGlobal('window', { api: { wikiIngest } })

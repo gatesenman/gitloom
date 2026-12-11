@@ -9,6 +9,12 @@ scratch/
 build/bundled-tools/*.exe
 build/bundled-tools/ocr/
 build/bundled-tools/.ocr-staging/
+build/bundled-tools/NOTICE.md
+build/icon.png
+build/icon.ico
+build/icon.icns
+build/icons/
+screenshots/logo.png
 
 # Additional hygiene
 Thumbs.db

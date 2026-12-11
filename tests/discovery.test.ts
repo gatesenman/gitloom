@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from 'vitest'
 import { execFileSync } from 'child_process'
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } from 'fs'
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import * as path from 'path'
 import { DEFAULT_IGNORE, classifyRepos, depthOf, ignoreMatcher, mergeRaws, parseGitmodules, probeRepo, scanFolder } from '../src/main/git/discovery'
@@ -8,7 +8,7 @@ import { GitService } from '../src/main/git/service'
 import { ProjectManager } from '../src/main/projects'
 import type { DiscoveredRepo, ScanProgress } from '../src/shared/types'
 
-const ROOT = mkdtempSync(path.join(tmpdir(), 'gitloom-disc-'))
+const ROOT = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'gitloom-disc-')))
 const P = path.join(ROOT, 'mono')
 let repos: DiscoveredRepo[] = []
 const by = (rel: string) => repos.find((r) => r.rel === rel)!

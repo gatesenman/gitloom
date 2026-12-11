@@ -12,6 +12,7 @@ import WorktreesView from './views/WorktreesView'
 import StashView from './views/StashView'
 import AIView from './views/AIView'
 import SettingsView from './views/SettingsView'
+import { WORK_PRESETS } from './lib/workPresets'
 import RebaseView from './views/RebaseView'
 import BisectView from './views/BisectView'
 import ToolsView from './views/ToolsView'
@@ -95,7 +96,7 @@ class ViewBoundary extends React.Component<{ children: React.ReactNode; resetKey
 }
 
 function Shell() {
-  const { theme, settings, saveSettings, active, view, setView, status, project, scan, setSidebarMode, setScope, addProject } = useApp()
+  const { theme, settings, saveSettings, active, view, setView, status, project, scan, setSidebarMode, setScope, addProject, preset, density } = useApp()
   const [showLog, setShowLog] = useState(false)
   const [palette, setPalette] = useState<null | 'commands' | 'repos'>(null)
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('gitloom.sidebar') === 'collapsed')
@@ -125,7 +126,7 @@ function Shell() {
   }, [settings])
   useEffect(() => { const h = () => setShowLog(true); window.addEventListener('gitloom:showlog', h); return () => window.removeEventListener('gitloom:showlog', h) }, [])
   useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
-  useEffect(() => { document.documentElement.dataset.density = settings?.density ?? 'comfortable' }, [settings?.density])
+  useEffect(() => { document.documentElement.dataset.density = density }, [density])
   useEffect(() => {
     if (settings) document.documentElement.style.setProperty('--code-size', `${settings.fontSize}px`)
   }, [settings])
@@ -154,7 +155,10 @@ function Shell() {
       if (k === 'b') { e.preventDefault(); toggleSidebar(); return }
       if (k === 'e' && e.shiftKey) { e.preventDefault(); if (collapsed) toggleSidebar(); setTimeout(() => emit('gitloom:sidebar', 'focus-tree'), 30); return }
       if (k === 'f' && e.shiftKey) { e.preventDefault(); if (collapsed) toggleSidebar(); setTimeout(() => emit('gitloom:sidebar', 'focus-filter'), 30); return }
-      if (e.key === '0') { e.preventDefault(); setScope(null); setView('dashboard'); return }
+      if (e.code === 'Digit0' && e.shiftKey && preset && active && !project?.repos.some((repo) => repo.path === active && repo.kind === 'bare')) {
+        e.preventDefault(); setView(WORK_PRESETS[preset.id].view); return
+      }
+      if (e.key === '0' && !e.shiftKey) { e.preventDefault(); setScope(null); setView('dashboard'); return }
       const idx = Number(e.key)
       // Mod+1..N: everyday tabs only while in 日常 Git (or already on a daily view)
       if (idx >= 1 && idx <= NAV.length && active && viewTabStrip(view) === 'daily') { e.preventDefault(); setView(NAV[idx - 1].id) }
@@ -162,7 +166,7 @@ function Shell() {
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
-  }, [setView, toggleSidebar, collapsed, active, setScope, view])
+  }, [setView, toggleSidebar, collapsed, active, setScope, view, preset, project])
 
   if (!settings) return <div className="boot"><img src={logo} width={64} /><Spinner size={18} /></div>
   const scanningEmpty = !!scan && !!project && project.repos.length === 0
@@ -179,7 +183,7 @@ function Shell() {
         {status?.operation && !wsView && !hubView && !autoView && view !== 'settings' && <OperationBanner />}
         <div className="content">
           {/* key by repo only — remounting on every view switch forced a sync tear-down of Quality/Knowledge */}
-          <ViewBoundary key={active ?? 'workspace'} resetKey={view}>
+          <ViewBoundary key={JSON.stringify([project?.id, active])} resetKey={view}>
           {view === 'settings' ? <SettingsPage /> : !project || scanningEmpty ? (
             autoView ? (
               <KeepHub active label="自动化"><AutomationView /></KeepHub>
@@ -219,8 +223,8 @@ function Shell() {
                         </div>
                       </div>
                     )}
-                    {view === 'summary' && <Suspense fallback={<ViewFallback label="改动摘要" />}><SummaryView /></Suspense>}
-                    {(view === 'viz' || view === 'architecture-graph') && <Suspense fallback={<ViewFallback label="可视化" />}><VizView /></Suspense>}
+                    {view === 'summary' && <Suspense fallback={<ViewFallback label="改动摘要" />}><SummaryView key={preset?.id} /></Suspense>}
+                    {(view === 'viz' || view === 'architecture-graph') && <Suspense fallback={<ViewFallback label="可视化" />}><VizView key={`${view}:${preset?.id ?? 'default'}`} /></Suspense>}
                     {view === 'architecture' && <Suspense fallback={<ViewFallback label="架构" />}><ArchitectureView /></Suspense>}
                   </>
                 )
@@ -507,7 +511,7 @@ function SettingsPage() {
 
 /** The single top-right overflow menu: open in editor/terminal/folder, theme, density, command log, settings. */
 function OverflowMenu({ repoView }: { repoView: boolean }) {
-  const { theme, settings, saveSettings, active, setView } = useApp()
+  const { theme, settings, saveSettings, active, setView, density, setDensity } = useApp()
   const menu = useMenu()
   const dark = theme === 'dark'
   return (
@@ -521,7 +525,7 @@ function OverflowMenu({ repoView }: { repoView: boolean }) {
       ] : []),
       { label: '外观', header: true },
       { label: dark ? '切换到浅色主题' : '切换到深色主题', icon: dark ? 'sun' : 'moon', onClick: () => settings && saveSettings({ ...settings, theme: dark ? 'light' : 'dark' }) },
-      { label: settings?.density === 'compact' ? '切换为舒适密度' : '切换为紧凑密度', icon: settings?.density === 'compact' ? 'density-comfortable' : 'density-compact', onClick: () => settings && saveSettings({ ...settings, density: settings.density === 'compact' ? 'comfortable' : 'compact' }) },
+      { label: density === 'compact' ? '切换为舒适密度' : '切换为紧凑密度', icon: density === 'compact' ? 'density-comfortable' : 'density-compact', onClick: () => setDensity(density === 'compact' ? 'comfortable' : 'compact') },
       { sep: true },
       ...(repoView && active ? [{ label: 'Git 钩子（当前仓库）…', icon: 'hook', onClick: () => setView('hooks') } as MenuItem] : []),
       { label: '设置', icon: 'settings', hint: `${MOD}+,`, onClick: () => setView('settings') }

@@ -3,14 +3,15 @@ import type { AppSettings } from '@shared/types'
 import { git } from '../api'
 import { useApp } from '../state'
 import { Icon } from '../components/Icon'
-import { useToast } from '../components/ui'
+import { MOD, useToast } from '../components/ui'
+import { WORK_PRESETS, type WorkPresetId } from '../lib/workPresets'
 import logo from '../assets/logo.svg'
 import { AIProviderSettings } from '../components/AIProviderSettings'
 import { AI_PRESETS } from '@shared/aiProviders'
 import { ReviewSettings } from '../components/ReviewSettings'
 
 export default function SettingsView() {
-  const { settings, saveSettings, active, run, setView } = useApp()
+  const { settings, saveSettings, active, run, setView, project, preset, setPreset, resetPreset } = useApp()
   const toast = useToast()
   const [s, setS] = useState<AppSettings | null>(settings)
   const [info, setInfo] = useState<Record<string, string | boolean | number> | null>(null)
@@ -37,6 +38,30 @@ export default function SettingsView() {
           <button className="btn" disabled={!dirty} onClick={() => setS(settings)}>还原</button>
           <button className="btn btn-primary" disabled={!dirty} onClick={async () => { await saveSettings(s); toast('ok', '设置已保存') }}><Icon name="save" size={14} />保存设置</button>
         </div>
+
+        {project && <section className="card set-card" data-testid="work-preset">
+          <h3><Icon name="settings" />工作预设 · {project.name}</h3>
+          <div className="form-grid">
+            <label>预设<select value={preset?.id ?? ''} onChange={(event) => {
+              const id = event.target.value as WorkPresetId | ''
+              setPreset(id ? { id } : null)
+            }}>
+              <option value="">使用应用默认</option>
+              {Object.entries(WORK_PRESETS).map(([id, option]) => <option key={id} value={id}>{option.label}</option>)}
+            </select></label>
+            {preset && <label>项目密度<select value={preset.density ?? ''} onChange={(event) => {
+              const value = event.target.value as 'compact' | 'comfortable' | ''
+              setPreset({ id: preset.id, density: value || undefined })
+            }}><option value="">使用预设默认</option><option value="compact">紧凑</option><option value="comfortable">舒适</option></select></label>}
+          </div>
+          {preset && <>
+            <p className="muted">{WORK_PRESETS[preset.id].description} {MOD}+Shift+0 打开预设首页。</p>
+            <div className="row">
+              <button className="btn btn-sm" disabled={!active || project.repos.some((repo) => repo.path === active && repo.kind === 'bare')} onClick={() => setView(WORK_PRESETS[preset.id].view)}>打开预设首页</button>
+              <button className="btn btn-sm" onClick={resetPreset}>恢复预设默认</button>
+            </div>
+          </>}
+        </section>}
 
         <section className="card set-card" data-testid="ai-settings">
           <h3><Icon name="ai" />AI 模型<span className="muted small" style={{ fontWeight: 400, marginLeft: 8 }}>国际 · 国内 · 聚合与本地，共 {AI_PRESETS.length} 个预设</span></h3>

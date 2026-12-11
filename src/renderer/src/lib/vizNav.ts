@@ -12,15 +12,15 @@ export interface VizHandoff {
 }
 const KEY = 'gitloom.viz'
 const SOFT = 'gitloom.viz.soft'
-export function parkViz(h: VizHandoff): void {
+export function parkViz(h: VizHandoff, slot?: string): void {
   sessionStorage.setItem(KEY, JSON.stringify(h))
   const { tab, focusPath, ...scope } = h
-  softParkViz(scope)
+  softParkViz(scope, slot)
   window.dispatchEvent(new CustomEvent('gitloom:viz', { detail: h }))
 }
 /** Remember last summary scope so strip 「可视化」 can reuse it without forcing re-select. */
-export function softParkViz(h: VizHandoff): void {
-  sessionStorage.setItem(SOFT, JSON.stringify(h))
+export function softParkViz(h: VizHandoff, slot?: string): void {
+  sessionStorage.setItem(slot ?? SOFT, JSON.stringify(h))
 }
 export function takeViz(repo: string | null): VizHandoff | null {
   const raw = sessionStorage.getItem(KEY)
@@ -29,8 +29,8 @@ export function takeViz(repo: string | null): VizHandoff | null {
   try { const h = JSON.parse(raw) as VizHandoff; return !repo || h.repo === repo ? h : null } catch { return null }
 }
 /** Non-consuming peek of soft-parked scope (same repo). */
-export function peekSoftViz(repo: string | null): VizHandoff | null {
-  const raw = sessionStorage.getItem(SOFT)
+export function peekSoftViz(repo: string | null, slot?: string): VizHandoff | null {
+  const raw = sessionStorage.getItem(slot ?? SOFT)
   if (!raw) return null
   try { const h = JSON.parse(raw) as VizHandoff; return !repo || h.repo === repo ? h : null } catch { return null }
 }

@@ -5,10 +5,11 @@ import { app, errMsg, git } from '../api'
 import { useApp } from '../state'
 import { Icon } from '../components/Icon'
 import { DiffPane } from '../components/DiffPane'
-import { Empty, Resizer, Skeleton, Spinner, StatusBadge, pool, useMenu, useToast, usePersistentState } from '../components/ui'
+import { Empty, Resizer, Skeleton, Spinner, StatusBadge, useMenu, useToast, usePersistentState } from '../components/ui'
+import { pool } from '../lib/pool'
 import { RepoKindIcon } from '../components/RepoBits'
 import { reposUnder } from '../lib/tree'
-import { fireAfterRunSuccess } from '../lib/eventRulesRunner'
+import { notifyGitSuccess } from '../lib/eventRulesRunner'
 
 type Area = 'staged' | 'unstaged' | 'conflicted'
 type Sel = { repo: string; path: string; area: Area; origPath?: string } | null
@@ -93,10 +94,21 @@ export default function CrossChanges() {
     const m = (msgs[repo] ?? '').trim()
     if (!m) return
     try {
+      const before = await git.status(repo)
+      if (before.operation || before.conflicted.length) throw new Error('请先结束当前 Git 操作并处理冲突')
+      if (!before.staged.length) throw new Error('暂存区已没有待提交改动')
       const sha = await git.commit(repo, m, {})
-      fireAfterRunSuccess({ label: '提交', projectId: project?.id, projectRoot: project?.root, repo, toast })
+      notifyGitSuccess('commit', { projectId: project?.id, projectRoot: project?.root, repo, toast })
       setMsgs((x) => ({ ...x, [repo]: '' }))
-      toast('ok', `${base(repo)}：已提交 ${String(sha).slice(0, 7)}`, { label: '撤销提交', onClick: async () => { await git.reset(repo, 'HEAD~1', 'soft'); setMsgs((x) => ({ ...x, [repo]: m })); after(repo); toast('info', `${base(repo)}：已撤销提交（改动保留在暂存区）`) } })
+      const undo = before.branch && before.headSha ? { sha, parent: before.headSha, branch: before.branch } : null
+      toast('ok', `${base(repo)}：已提交 ${sha.slice(0, 7)}`, undo ? { label: '撤销提交', onClick: async () => {
+        try {
+          await git.undoLocalCommit(repo, undo)
+          setMsgs((x) => ({ ...x, [repo]: x[repo] || m }))
+          after(repo)
+          toast('info', `${base(repo)}：已撤销提交（改动保留在暂存区）`)
+        } catch (e) { toast('err', `${base(repo)}：撤销失败：${errMsg(e)}`) }
+      } } : undefined)
     } catch (e) { toast('err', `${base(repo)}：提交失败：${errMsg(e)}`) }
     after(repo)
   }

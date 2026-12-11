@@ -118,11 +118,11 @@ function createWindow(): void {
 // Methods of GitService callable from the renderer.
 const GIT_METHODS = new Set([
   'version', 'isRepo', 'root', 'discover', 'init', 'clone', 'summary', 'status', 'stage', 'stageAll', 'unstage', 'unstageAll',
-  'discard', 'fileDiff', 'applyHunk', 'diffContents', 'commit', 'lastCommitMessage', 'log', 'commitDetail', 'reflog',
-  'branches', 'createBranch', 'checkout', 'deleteBranch', 'deleteRemoteBranch', 'renameBranch', 'setUpstream', 'merge', 'rebase',
+  'discard', 'fileDiff', 'applyHunk', 'diffContents', 'commit', 'undoLocalCommit', 'lastCommitMessage', 'log', 'commitDetail', 'reflog',
+  'branches', 'createBranch', 'checkout', 'switchBranch', 'deleteBranch', 'deleteRemoteBranch', 'renameBranch', 'setUpstream', 'merge', 'rebase',
   'cherryPick', 'revert', 'reset', 'continueOp', 'abortOp', 'resolveWith', 'conflictVersions', 'tags', 'createTag', 'deleteTag', 'remoteTags', 'pushTag', 'deleteRemoteTag',
   'remotes', 'addRemote', 'removeRemote', 'fetch', 'pull', 'push', 'worktrees', 'addWorktree', 'removeWorktree', 'pruneWorktrees',
-  'lockWorktree', 'stashes', 'stashPush', 'stashApply', 'stashDrop', 'stashFiles', 'hooks', 'readHook', 'writeHook',
+  'lockWorktree', 'stashes', 'stashPush', 'stashApply', 'stashWithRecovery', 'recoverStash', 'stashDrop', 'stashFiles', 'hooks', 'readHook', 'writeHook',
   'setHookEnabled', 'deleteHook', 'installHookTemplate', 'hookTemplates', 'ignore', 'config', 'setConfig', 'repoInfo', 'submodules',
   'buildRebasePlan', 'startInteractiveRebase', 'readRebaseTodo', 'writeRebaseTodo',
   'bisectStatus', 'bisectStart', 'bisectMark', 'bisectReset',

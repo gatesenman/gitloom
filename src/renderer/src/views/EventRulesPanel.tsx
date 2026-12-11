@@ -1,41 +1,37 @@
 /** 自动化 → 事件触发：拉取/推送/抓取/提交成功后的本地规则 */
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useApp } from '../state'
+import { useToast } from '../components/ui'
 import { Icon } from '../components/Icon'
 import {
   type EventRule, type TriggerEvent, type RuleAction,
   EVENT_LABELS, ACTION_LABELS, RULE_PRESETS,
   makeRule, fromPreset, defaultRuleName, hasSameCombo
 } from '@shared/eventRules'
-import { loadRules, saveRule, setRuleEnabled, deleteRule } from '../lib/eventRulesStore'
+import { loadRules, saveRule, setRuleEnabled, deleteRule, loadEventRuns, type EventRunRecord } from '../lib/eventRulesStore'
+import { retryEventRule } from '../lib/eventRulesRunner'
 
 const EVENTS = Object.keys(EVENT_LABELS) as TriggerEvent[]
 const ACTIONS = Object.keys(ACTION_LABELS) as RuleAction[]
-
-function loadRunLog(): string[] {
-  try {
-    const prev = JSON.parse(localStorage.getItem('gitloom.eventRules.runLog') || '[]') as unknown
-    return Array.isArray(prev) ? prev.filter((x): x is string => typeof x === 'string').slice(0, 40) : []
-  } catch { return [] }
-}
 
 const statusLabel = (s?: string) => s === 'ok' ? '成功' : s === 'err' ? '失败' : s === 'skip' ? '跳过' : '—'
 const fmt = (t?: number | null) => t ? new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
 
 export default function EventRulesPanel() {
   const { project } = useApp()
+  const toast = useToast()
   const pid = project?.id ?? ''
   const [rules, setRules] = useState<EventRule[]>([])
-  const [log, setLog] = useState<string[]>([])
+  const [history, setHistory] = useState<EventRunRecord[]>([])
+  const [retrying, setRetrying] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [ev, setEv] = useState<TriggerEvent>('pull')
   const [act, setAct] = useState<RuleAction>('health')
   const [name, setName] = useState('')
 
   const reload = useCallback(() => {
-    if (!pid) { setRules([]); return }
     setRules(loadRules(pid).rules)
-    setLog(loadRunLog())
+    setHistory(pid ? loadEventRuns(pid) : [])
   }, [pid])
 
   useEffect(() => { reload() }, [reload])
@@ -49,18 +45,22 @@ export default function EventRulesPanel() {
   }, [pid, reload])
 
   const records = useMemo(() => {
+    const recorded = new Set(history.map((r) => r.ruleId))
     const fromRules = rules
-      .filter((r) => r.lastRun)
+      .filter((r) => r.lastRun && !recorded.has(r.id))
       .map((r) => ({
         key: r.id,
         when: r.lastRun!.at,
         title: r.name || defaultRuleName(r.event, r.action),
         status: r.lastRun!.status,
-        message: r.lastRun!.message
+        message: r.lastRun!.message,
+        run: undefined
       }))
       .sort((a, b) => b.when - a.when)
-    return fromRules
-  }, [rules])
+    return [...history.map((run) => ({
+      key: run.id, when: run.at, title: run.ruleName || defaultRuleName(run.event, run.action), status: run.status, message: run.message, run
+    })), ...fromRules]
+  }, [rules, history])
 
   if (!pid) {
     return <div className="er-panel" data-testid="event-rules"><p className="muted">打开一个项目后，可为该项目配置事件触发规则。</p></div>
@@ -168,25 +168,27 @@ export default function EventRulesPanel() {
       </div>
 
       <section className="er-records" data-testid="er-records">
-        <div className="er-sec-h"><b>本区运行记录</b><span className="muted small">规则最近一次结果</span></div>
-        {!records.length && !log.length && <p className="muted small">还没有运行记录。启用规则并成功拉取/推送后会出现在这里。</p>}
+        <div className="er-sec-h"><b>项目运行记录</b><span className="muted small">最近 100 次，可重试失败动作</span></div>
+        {!records.length && <p className="muted small">还没有运行记录。匹配的 Git 操作成功后会执行已启用的规则。</p>}
         {!!records.length && (
           <ul className="er-rec-list">
-            {records.slice(0, 20).map((x) => (
+            {records.map((x) => (
               <li key={x.key} data-testid="er-rec">
                 <span className={`bdg tone-${x.status === 'ok' ? 'ok' : x.status === 'err' ? 'danger' : 'warn'}`}>{statusLabel(x.status)}</span>
                 <span className="er-rec-when">{fmt(x.when)}</span>
                 <b>{x.title}</b>
+                {x.run && <span className="muted" title={x.run.repo}>{project?.repos.find((r) => r.path === x.run?.repo)?.rel || x.run.repo} · {ACTION_LABELS[x.run.action]}{x.run.retryOf ? ' · 重试' : ''}</span>}
                 {x.message && <span className="muted">{x.message}</span>}
+                {x.run && x.status === 'err' && rules.some((r) => r.enabled && r.id === x.run?.ruleId && r.action === x.run.action && r.event === x.run.event)
+                  && !history.some((r) => r.retryOf === x.run?.id) && <button className="btn btn-xs" disabled={!!retrying} onClick={async () => {
+                    if (!x.run || !project) return
+                    setRetrying(x.key)
+                    try { await retryEventRule({ projectId: project.id, projectRoot: project.root, toast }, x.run) }
+                    finally { setRetrying(null) }
+                  }}>{retrying === x.key ? '等待结果…' : '重试动作'}</button>}
               </li>
             ))}
           </ul>
-        )}
-        {!!log.length && (
-          <details className="er-log-extra">
-            <summary className="muted small">「写运行记录」动作流水（最近）</summary>
-            <ul className="er-rec-list">{log.map((line, i) => <li key={i} className="muted small">{line}</li>)}</ul>
-          </details>
         )}
       </section>
     </div>

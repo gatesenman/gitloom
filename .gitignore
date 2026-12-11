@@ -9,7 +9,7 @@ scratch/
 build/bundled-tools/*.exe
 build/bundled-tools/ocr/
 build/bundled-tools/.ocr-staging/
-build/bundled-tools/NOTICE.md
+build/bundled-tools/README.txt
 build/icon.png
 build/icon.ico
 build/icon.icns

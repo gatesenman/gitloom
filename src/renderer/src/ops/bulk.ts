@@ -34,7 +34,13 @@ async function one(op: BulkOp, repo: string, p: BulkParams): Promise<BulkResult>
       return { state: 'ok', message: pullSummary(out), detail: out.trim() || undefined }
     }
     case 'push': {
-      const out = await git.push(repo, { setUpstream: !st?.upstream, branch: st?.branch ?? undefined })
+      let remote: string | undefined
+      if (!st?.upstream) {
+        const names = (await git.remotes(repo)).map((item) => item.name)
+        remote = names.includes('origin') ? 'origin' : names.length === 1 ? names[0] : undefined
+        if (!remote) throw new Error(names.length ? '有多个远端，请打开该仓库选择推送目标' : '没有配置远程仓库')
+      }
+      const out = await git.push(repo, { setUpstream: !!remote, remote, branch: st?.branch ?? undefined })
       return { state: 'ok', message: /Everything up-to-date/i.test(out) ? '远端已是最新' : '推送完成', detail: out.trim() || undefined }
     }
     case 'switch': {

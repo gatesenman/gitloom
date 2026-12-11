@@ -28,7 +28,7 @@ describe('GitService', () => {
     expect(found).toContain(repo)
   })
 
-  it('restores the recorded batch stash even after another worktree operation adds a stash', async () => {
+  it('restores the recorded batch stash after a newer entry is added', async () => {
     write(repo, 'a.txt', 'first change\n')
     await git.stage(repo, ['a.txt'])
     const sha = await git.stashWithRecovery(repo, 'batch', true)

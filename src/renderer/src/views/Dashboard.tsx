@@ -1,6 +1,6 @@
 // Workspace dashboard: all repos under the selected project/folder with status, multi-select and
 // concurrent bulk actions (fetch / pull --ff-only / push / switch / branch / stash / custom command).
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { repoHealth, healthTip } from '../lib/health'
 import type { DiscoveredRepo, RepoSummary } from '@shared/types'
 import { useApp } from '../state'
@@ -18,7 +18,15 @@ const FILTERS = DASH_FILTERS
 type Filter = DashFilter
 const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
 
-interface BulkRun { op: BulkOp; params: BulkParams; label: string; repos: string[]; results: Record<string, BulkResult>; started: number; finished?: number; signal: { cancelled: boolean } }
+interface BulkRun { op: BulkOp; params: BulkParams; label: string; repos: string[]; results: Record<string, BulkResult>; started: number; finished?: number; signal: { cancelled: boolean }; recovering?: string }
+
+// Keep the active run when a user leaves the dashboard to fix a failed repository.
+const bulkRuns = new Map<string, BulkRun>()
+const bulkListeners = new Set<() => void>()
+function subscribeBulk(listener: () => void) {
+  bulkListeners.add(listener)
+  return () => { bulkListeners.delete(listener) }
+}
 
 export default function Dashboard() {
   const ctx = useApp()
@@ -31,9 +39,17 @@ export default function Dashboard() {
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [layout, setLayout] = usePersistentState<'table' | 'cards'>('gitloom.dash.layout', 'table')
   const [logH, setLogH] = usePersistentState('gitloom.dash.logH', 220)
-  const [bulk, setBulk] = useState<BulkRun | null>(null)
+  const projectId = project?.id ?? ''
+  const getBulk = useCallback(() => bulkRuns.get(projectId) ?? null, [projectId])
+  const bulk = useSyncExternalStore(subscribeBulk, getBulk, getBulk)
+  const setBulk = useCallback((update: BulkRun | null | ((previous: BulkRun | null) => BulkRun | null)) => {
+    const next = typeof update === 'function' ? update(getBulk()) : update
+    if (next) bulkRuns.set(projectId, next)
+    else bulkRuns.delete(projectId)
+    for (const listener of bulkListeners) listener()
+  }, [projectId, getBulk])
+  const recovering = bulk?.recovering
   const [onlyFailed, setOnlyFailed] = useState(false)
-  const [recovering, setRecovering] = useState<string | null>(null)
   const lastClick = useRef<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -72,10 +88,11 @@ export default function Dashboard() {
   const startingRef = useRef(false)
   const startBulkRef = useRef<(op: BulkOp, params: BulkParams, list: string[], slowMs?: number, retry?: BulkRun) => Promise<void>>(async () => undefined)
   const execute = useCallback(async (op: BulkOp, params: BulkParams, list: string[], slowMs?: number, retry?: BulkRun) => {
-    if (startingRef.current) return
+    const current = getBulk()
+    if (startingRef.current || (current && (!current.finished || current.recovering))) return
     startingRef.current = true
     try { await startBulkRef.current(op, params, list, slowMs, retry) } finally { startingRef.current = false }
-  }, [])
+  }, [getBulk])
   const start = useCallback((op: BulkOp, params: BulkParams, list: DiscoveredRepo[], slowMs?: number) => {
     const repos = list.filter((r) => r.initialized && (op === 'fetch' || op === 'command' || r.kind !== 'bare')).map((r) => r.path)
     return execute(op, params, repos, slowMs)
@@ -100,22 +117,23 @@ export default function Dashboard() {
     const vals = Object.values(results)
     const ok = vals.filter((r) => r.state === 'ok').length, err = vals.filter((r) => r.state === 'err').length, skip = vals.filter((r) => r.state === 'skip').length
     toast(err ? 'err' : 'ok', `${retry ? '重试' : OP_LABEL[op]}完成：成功 ${ok}${skip ? ` · 跳过 ${skip}` : ''}${err ? ` · 失败 ${err}` : ''}`)
-  }, [project, settings?.concurrency, refreshSummaries, toast, ctx])
+  }, [project, settings?.concurrency, refreshSummaries, toast, ctx, setBulk])
   startBulkRef.current = startBulk
 
   const recover = async (repo: string, result: BulkResult) => {
-    if (!result.undo || startingRef.current) return
+    const current = getBulk()
+    if (!result.undo || startingRef.current || !current?.finished || current.recovering || current.results[repo] !== result) return
     startingRef.current = true
-    setRecovering(repo)
+    setBulk({ ...current, recovering: repo })
     try {
       const message = await undoBulkResult(repo, result.undo)
-      setBulk((run) => run && { ...run, results: { ...run.results, [repo]: { ...result, message, undo: undefined } } })
+      setBulk((run) => run && { ...run, results: { ...run.results, [repo]: { ...result, message, detail: undefined, undo: undefined } } })
       toast('ok', message)
     } catch (error) {
       setBulk((run) => run && { ...run, results: { ...run.results, [repo]: { ...result, message: '恢复失败', detail: String(error) } } })
       toast('err', `恢复失败：${String(error)}`)
     } finally {
-      setRecovering(null)
+      setBulk((run) => run && { ...run, recovering: undefined })
       startingRef.current = false
       void refreshSummaries([repo])
       void ctx.refresh()
@@ -127,7 +145,7 @@ export default function Dashboard() {
     const who = sel.size ? `已选的 ${n} 个仓库` : `当前列表中的全部 ${n} 个仓库`
     if (op === 'fetch' || op === 'pull') return start(op, {}, targets)
     if (op === 'push') {
-      const r = await dialog({ title: `推送 ${n} 个仓库`, message: <>将对{who}执行 <code>git push</code>。没有待推送提交或分离 HEAD 的仓库会被跳过。</>, fields: [{ name: 'up', label: '没有上游分支时自动设置上游（git push -u origin 当前分支）', type: 'checkbox', value: false }], okText: '推送' })
+      const r = await dialog({ title: `推送 ${n} 个仓库`, message: <>将对{who}执行 <code>git push</code>。没有待推送提交或分离 HEAD 的仓库会被跳过。</>, fields: [{ name: 'up', label: '没有上游分支时，推送到 origin 或唯一远端并设置上游', type: 'checkbox', value: false }], okText: '推送' })
       if (r) return start('push', { setUpstream: !!r.up }, targets)
       return
     }

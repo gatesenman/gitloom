@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +9,7 @@ import { localDeps } from '../src/main/viz/local'
 import { VizService } from '../src/main/viz/service'
 import { parsePatch } from '../src/renderer/src/lib/patchLines'
 import { resolveReviewNote, saveReviewNote } from '../src/renderer/src/lib/fileReview'
-import type { ReviewSource } from '../src/shared/review'
+import { reviewSourceKey, type ReviewSource } from '../src/shared/review'
 import type { AIProfile, AISettings } from '../src/shared/types'
 import { commitAll, sh, tmpRepo, write } from './helpers'
 
@@ -106,6 +106,10 @@ it('reviews a fixed snapshot independently, cancels and retries only failed lane
     const input = JSON.parse(messages[1].content)
     expect(input.rules).toContain('Prefer defensive checks.')
     expect(input.rules).not.toContain('Do not include this.')
+    if (input.pack) {
+      expect(input.files[0].patch).toContain('+export const a = 3;')
+      return output(a)
+    }
     if (attempt > 1 && input.files.length === 1) {
       expect(input.files.map((file: { file: string }) => file.file)).toEqual(['a.ts'])
       expect(input.files[0].patch).toContain('+export const a = 3;')
@@ -152,4 +156,23 @@ it('reviews a fixed snapshot independently, cancels and retries only failed lane
   const rolled = await restored.get(repo, incremental.id)
   expect(rolled.runs.map((r) => r.reusedFiles)).toEqual([1, 1])
   expect(rolled.findings.find((f) => f.primary.evidence.file === 'b.ts')?.primary.evidence.version.object).toBe(next.afterRef)
+
+  const contrast = await restored.start({ repo, snapshotId: next.id, profileIds: [],
+    models: [{ profileId: 'claude', packId: 'claude-review' }, { profileId: 'claude', packId: 'codex-review' }], includeRules: true })
+  await vi.waitFor(async () => expect((await restored.get(repo, contrast.id)).runs.map((r) => r.status)).toEqual(['completed', 'completed']))
+  const doneContrast = await restored.get(repo, contrast.id)
+  expect(new Set(doneContrast.runs.map((r) => reviewSourceKey(r.source))).size).toBe(2)
+  expect(doneContrast.findings[0].findings.map((f) => f.source.pack?.id)).toEqual(['claude-review', 'codex-review'])
+  expect(call.mock.calls.slice(-2).map(([, messages]) => JSON.parse(messages[1].content).pack.id).sort())
+    .toEqual(['claude-review', 'codex-review'])
+
+  const target = { repo, sessionId: contrast.id }
+  const exported = await restored.exportPackage(target, dir)
+  const report = JSON.parse(readFileSync(join(exported.path, 'report-template.json'), 'utf8'))
+  report.findings = [a, { ...a, startLine: 900, endLine: 900 }]
+  const imported = await restored.importReport(target, JSON.stringify(report), 'qodercli', false)
+  expect(imported.runs.at(-1)).toMatchObject({ execution: 'import', binding: 'reported', findings: [
+    { evidence: { status: 'verified' } }, { evidence: { status: 'unverified' } }
+  ] })
+  expect(imported.findings.some((f) => f.category === 'shared' && f.findings.length === 3)).toBe(true)
 }, 20_000)

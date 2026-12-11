@@ -7,6 +7,7 @@ import { useToast } from '../components/ui'
 import logo from '../assets/logo.svg'
 import { AIProviderSettings } from '../components/AIProviderSettings'
 import { AI_PRESETS } from '@shared/aiProviders'
+import { ReviewSettings } from '../components/ReviewSettings'
 
 export default function SettingsView() {
   const { settings, saveSettings, active, run, setView } = useApp()
@@ -49,6 +50,9 @@ export default function SettingsView() {
           </div>
           <label className="check"><input type="checkbox" checked={s.aiEnvForHooks} onChange={(e) => set('aiEnvForHooks', e.target.checked)} />通过 GitLoom 执行提交等操作时，向 Git 钩子注入默认配置（仅 OpenAI 兼容协议；LLMWIKI_BASE_URL / LLMWIKI_MODEL / LLMWIKI_API_KEY 环境变量，供 llmwiki 钩子使用；密钥不落盘）</label>
         </section>
+
+        <ReviewSettings clis={s.reviewClis ?? {}} packs={s.reviewPacks ?? {}}
+          setClis={(clis) => set('reviewClis', clis)} setPacks={(packs) => set('reviewPacks', packs)} />
 
         <section className="card set-card">
           <h3><Icon name="sun" />外观与行为</h3>

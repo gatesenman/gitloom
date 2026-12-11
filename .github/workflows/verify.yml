@@ -1,0 +1,36 @@
+name: Verify GitLoom
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'devin/*-gitloom-integration']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows build and tests
+    runs-on: windows-2022
+    env:
+      MSYS: winsymlinks:nativestrict
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Select Git for Windows Bash
+        shell: pwsh
+        run: |
+          $root = Split-Path (Split-Path (Get-Command git.exe).Source)
+          $bashDir = Join-Path $root 'usr\bin'
+          if (-not (Test-Path (Join-Path $bashDir 'bash.exe'))) { throw 'Git for Windows Bash not found' }
+          Add-Content -Path $env:GITHUB_PATH -Value $bashDir
+      - run: npm ci
+      - run: npm run build
+      - run: npm test

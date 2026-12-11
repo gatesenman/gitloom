@@ -158,7 +158,13 @@ type Fetch = typeof fetch
 export const cancelledError = (): AIError => new AIError('已停止生成', 'cancelled', false)
 export const isCancelled = (e: unknown): boolean => e instanceof AIError && e.kind === 'cancelled'
 
-export interface CallOpts extends ChatOpts { timeoutMs?: number; onDelta?: (text: string) => void; signal?: AbortSignal; fetchImpl?: Fetch }
+export interface CallOpts extends ChatOpts {
+  timeoutMs?: number
+  onDelta?: (text: string) => void
+  signal?: AbortSignal
+  fetchImpl?: Fetch
+  beforeAttempt?: () => Promise<void>
+}
 
 /** One request against one profile; streams when onDelta is given (all protocols use SSE). */
 export async function callProfile(p: AIProfile, messages: ChatMessage[], o: CallOpts = {}): Promise<string> {
@@ -291,6 +297,10 @@ export async function chatWithFallback(ai: AISettings, task: AITask, messages: C
   for (let i = 0; i < cands.length; i++) {
     const c = cands[i]
     let streamed = false
+    if (o.beforeAttempt) {
+      if (o.signal?.aborted) throw cancelledError()
+      await o.beforeAttempt()
+    }
     try {
       const text = await callProfile({ ...c.profile, model: c.model }, messages, {
         ...o, model: c.model, temperature: o.temperature ?? ai.temperature,

@@ -7,6 +7,7 @@ import { useAIRunner, useRunState } from '../hooks/useAIRun'
 import { AIDrawer } from '../components/AIResult'
 import { parkViz } from '../lib/vizNav'
 import type { BranchInfo, HookTemplate } from '@shared/types'
+import type { WikiAnswer, WikiDraft, WikiIngestResult, WikiPage, WikiStatus } from '@shared/wiki'
 
 /** Keep Knowledge/Quality shells light — do not sync-pull Monaco/xyflow/health/Tasks into the hub chunk. */
 const TasksPanel = lazy(() => import('./TasksPanel'))
@@ -28,6 +29,14 @@ function HubPanelFallback({ label }: { label: string }) {
 interface Card { icon: string; title: string; desc: string; action?: string; tip?: string; onClick?: () => void; planned?: string; needsRepo?: boolean; testid?: string; secondary?: boolean }
 
 const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
+
+function wikiCitation(line: string): { label: string; path: string; line: number } | undefined {
+  const match = /^- \[(S\d+ · .+)\]\(([^)]+\.md)#L([1-9]\d*)\)$/.exec(line)
+  if (!match) return
+  try {
+    return { label: match[1], path: 'pages/' + decodeURIComponent(match[2]), line: Number(match[3]) }
+  } catch { /* Invalid Markdown links remain plain text. */ }
+}
 
 function Hub({ icon, title, lead, cards, children, id }: { icon: string; title: string; lead: string; cards: Card[]; children?: React.ReactNode; id: string }) {
   const { active } = useApp()
@@ -76,12 +85,17 @@ function useGo() {
   }
 }
 
-// ── Wiki panel (project-local) ──
-type WikiStatus = {
-  projectId: string; root: string; exists: boolean
-  pages: { path: string; title: string; summary?: string }[]
-  settings: { enabledAuto: boolean; dailyTokenCap: number }
-  legacyDir?: string
+function WikiDraftSource({ root, path }: { root: string; path: string }) {
+  const [text, setText] = useState('')
+  useEffect(() => {
+    let cancelled = false
+    setText('')
+    window.api.wikiRead(root, path).then((page: WikiPage) => {
+      if (!cancelled) setText(page.content)
+    }).catch((e: unknown) => { if (!cancelled) setText(errMsg(e)) })
+    return () => { cancelled = true }
+  }, [root, path])
+  return <pre className="wiki-md wiki-draft-source">{text}</pre>
 }
 
 function WikiPanel() {
@@ -89,15 +103,17 @@ function WikiPanel() {
   const toast = useToast()
   const [st, setSt] = useState<WikiStatus | null>(null)
   const [busy, setBusy] = useState(false)
-  const [preview, setPreview] = useState<{ path: string; content: string } | null>(null)
+  const [preview, setPreview] = useState<WikiPage | null>(null)
+  const [targetLine, setTargetLine] = useState<number>()
+  const targetRef = useRef<HTMLDivElement>(null)
+  const [draft, setDraft] = useState<WikiDraft | null>(null)
   const [editing, setEditing] = useState(false)
   const [editTitle, setEditTitle] = useState('')
   const [editBody, setEditBody] = useState('')
   const [editRel, setEditRel] = useState<string | undefined>(undefined)
   const [msg, setMsg] = useState<string | null>(null)
   const [askQ, setAskQ] = useState('')
-  const [askAns, setAskAns] = useState<string | null>(null)
-  const [askHits, setAskHits] = useState<{ path: string; title: string; snippet: string }[]>([])
+  const [reply, setReply] = useState<(WikiAnswer & { question: string; createdAt: string }) | null>(null)
   const [autoOn, setAutoOn] = useState(false)
   const [tokenCap, setTokenCap] = useState(200000)
   const root = project?.root
@@ -113,6 +129,7 @@ function WikiPanel() {
   }, [root, active])
 
   useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => { targetRef.current?.scrollIntoView({ block: 'center' }) }, [preview, targetLine])
 
   if (!project || !root) {
     return (
@@ -125,13 +142,14 @@ function WikiPanel() {
 
   const ensure = async () => {
     setBusy(true); setMsg(null)
-    try { setSt(await window.api.wikiEnsure(root) as WikiStatus); toast('ok', '已建立项目 Wiki') }
+    try { await window.api.wikiEnsure(root); await refresh(); toast('ok', '已建立项目 Wiki') }
     catch (e) { toast('err', errMsg(e)) }
     finally { setBusy(false) }
   }
-  const openPage = async (rel: string) => {
+  const openPage = async (rel: string, line?: number) => {
     try {
-      const r = await window.api.wikiRead(root, rel) as { path: string; content: string }
+      const r = await window.api.wikiRead(root, rel) as WikiPage
+      setTargetLine(line); setDraft(null)
       setPreview(r); setEditing(false)
       setEditRel(r.path); setEditBody(r.content)
       const m = /^#\s+(.+)$/m.exec(r.content)
@@ -139,17 +157,36 @@ function WikiPanel() {
     } catch (e) { toast('err', errMsg(e)) }
   }
   const startNew = () => {
+    setDraft(null)
     setPreview(null); setEditing(true); setEditRel(undefined)
     setEditTitle('新页面'); setEditBody('# 新页面\n\n')
+  }
+  const openDraft = async (id: string) => {
+    try {
+      const item = await window.api.wikiReadDraft(root, id) as WikiDraft
+      setDraft(item); setPreview(null); setEditing(true); setEditRel(undefined)
+      setEditTitle(item.title); setEditBody(item.body)
+    } catch (e) { toast('err', errMsg(e)) }
+  }
+  const dismissDraft = async () => {
+    if (!draft) return
+    setBusy(true)
+    try {
+      await window.api.wikiDismissDraft(root, draft.id)
+      setDraft(null); setEditing(false)
+      await refresh()
+    } catch (e) { toast('err', errMsg(e)) }
+    finally { setBusy(false) }
   }
   const savePage = async () => {
     if (!editTitle.trim()) { toast('err', '请填写标题'); return }
     setBusy(true)
     try {
-      const r = await window.api.wikiWrite(root, {
-        rel: editRel, title: editTitle.trim(), content: editBody
-      }) as { path: string }
-      toast('ok', editRel ? '已保存' : '已新建页面')
+      const opts = { title: editTitle.trim(), content: editBody }
+      const r = draft
+        ? await window.api.wikiPublishDraft(root, draft.id, opts) as { path: string }
+        : await window.api.wikiWrite(root, { ...opts, rel: editRel }) as { path: string }
+      toast('ok', draft ? '已发布主题' : editRel ? '已保存' : '已新建页面')
       await refresh()
       await openPage(r.path)
       setEditing(false)
@@ -157,12 +194,17 @@ function WikiPanel() {
     finally { setBusy(false) }
   }
   const saveAskAsPage = async () => {
-    if (!askAns?.trim()) return
+    if (!reply?.hits.length) return
     setBusy(true)
     try {
-      const title = (askQ.trim() || '百科问答').slice(0, 60)
-      const body = `# ${title}\n\n> 由「问百科」保存\n\n${askAns.trim()}\n`
-      const r = await window.api.wikiWrite(root, { title, content: body, summary: askAns.trim().slice(0, 80) }) as { path: string }
+      const title = reply.question.slice(0, 60)
+      const sources = reply.hits.map((h) => {
+        const rel = h.path.slice('pages/'.length).split('/').map(encodeURIComponent).join('/')
+        return `- [S${h.id} · ${h.title} · 第 ${h.line} 行](${rel}#L${h.line})\n  > ${h.snippet}`
+      })
+      const body = [`# ${title}`, '', `> ${reply.usedAi ? 'AI 回答' : '全文搜索'} · ${reply.createdAt}`, '',
+        '## 问题', '', reply.question, '', '## 回答', '', reply.answer, '', '## 来源', '', ...sources, ''].join('\n')
+      const r = await window.api.wikiWrite(root, { title, content: body, summary: reply.answer.slice(0, 80) }) as { path: string }
       toast('ok', '已存为新页')
       await refresh()
       await openPage(r.path)
@@ -176,7 +218,7 @@ function WikiPanel() {
       setTokenCap(s.dailyTokenCap)
       toast('ok', 'Wiki 设置已保存')
       await refresh()
-    } catch (e) { toast('err', errMsg(e)) }
+    } catch (e) { toast('err', errMsg(e)); await refresh() }
   }
   const reveal = async () => {
     try {
@@ -191,10 +233,10 @@ function WikiPanel() {
     if (!active) { toast('err', '请先在左侧选择一个仓库，再吸收它的最近提交'); return }
     setBusy(true); setMsg(null)
     try {
-      const r = await window.api.wikiIngest(root, active, 10) as { page: string; usedAi: boolean; message: string }
+      const r = await window.api.wikiIngest(root, active, 10) as WikiIngestResult
       setMsg(r.message)
       await refresh()
-      if (r.page) await openPage(r.page)
+      if (r.draftId) await openDraft(r.draftId)
       toast('ok', r.message)
     } catch (e) { toast('err', errMsg(e)) }
     finally { setBusy(false) }
@@ -211,12 +253,13 @@ function WikiPanel() {
   const hasAi = !!(settings?.ai && ((settings.ai.profiles?.length ?? 0) > 0 || settings.ai.baseUrl))
 
   const askWiki = async () => {
-    if (!root || !askQ.trim()) return
-    setBusy(true); setAskAns(null)
+    const question = askQ.trim()
+    if (busy || !question) return
+    setBusy(true); setReply(null)
     try {
-      const r = await window.api.wikiQuery(root, askQ.trim()) as { answer: string; usedAi: boolean; hits: { path: string; title: string; snippet: string }[] }
-      setAskAns((r.usedAi ? '' : '（全文搜索）\n') + r.answer)
-      setAskHits(r.hits || [])
+      const r = await window.api.wikiQuery(root, question) as WikiAnswer
+      setReply({ ...r, question, createdAt: new Date().toISOString() })
+      await refresh()
     } catch (e) { toast('err', errMsg(e)) }
     finally { setBusy(false) }
   }
@@ -231,7 +274,7 @@ function WikiPanel() {
           ? <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void ensure()} data-testid="wiki-ensure" title="在本机应用数据目录创建 Wiki 骨架">{busy ? <Spinner size={12} /> : null}建立 Wiki</button>
           : <>
             <button className="btn btn-sm btn-primary" disabled={busy} onClick={startNew} data-testid="wiki-new" title="新建 Markdown 页面">新建页面</button>
-            <button className="btn btn-sm" disabled={busy || !active} onClick={() => void ingest()} data-testid="wiki-ingest" title={hasAi ? '用规则化摘要 + AI 吸收最近提交' : '无 AI 时写规则化摘要'}>{busy ? <Spinner size={12} /> : <Icon name="ai" size={13} />}吸收最近提交</button>
+            <button className="btn btn-sm" disabled={busy || !active} onClick={() => void ingest()} data-testid="wiki-ingest" title={active ? `从 ${base(active)} 当前 HEAD 增量获取，模型启用时使用 Git 差异摘录` : '先选择仓库'}>{busy ? <Spinner size={12} /> : <Icon name="ai" size={13} />}吸收 Git 提交</button>
             <button className="btn btn-sm" disabled={busy} onClick={() => void reveal()} data-testid="wiki-reveal" title="在文件管理器中打开 Wiki 目录"><Icon name="folder" size={13} />打开目录</button>
             <button className="btn btn-sm btn-ghost" onClick={() => void refresh()} title="刷新页面列表"><Icon name="refresh" size={13} /></button>
           </>}
@@ -239,7 +282,7 @@ function WikiPanel() {
       {st && (
         <p className="muted small" data-testid="wiki-meta">
           {st.exists ? <>已建库 · 项目 ID <code>{st.projectId}</code> · {st.pages.length} 页</> : <>尚未建库 · 将创建于应用数据目录</>}
-          {!hasAi && st.exists && <> · <button className="link" onClick={() => setView('settings')}>配置 AI</button> 后可生成 AI 摘要</>}
+          {!hasAi && st.exists && <> · <button className="link" onClick={() => setView('settings')}>配置 AI</button> 后可生成 AI 草稿</>}
         </p>
       )}
       {st?.exists && (
@@ -251,9 +294,12 @@ function WikiPanel() {
           <label className="inline-field" title="每日 token 上限（有 AI 时生效）">每日 token 上限
             <input type="number" min={0} step={1000} value={tokenCap} style={{ width: 100 }}
               onChange={(e) => setTokenCap(Number(e.target.value) || 0)}
-              onBlur={() => void saveSettings({ dailyTokenCap: tokenCap })}
+              onBlur={() => { if (tokenCap !== st.settings.dailyTokenCap) void saveSettings({ dailyTokenCap: tokenCap }) }}
               data-testid="wiki-token-cap" />
           </label>
+          <span className="muted small" title="按本机日期重置。每次模型请求前按输入与输出上限保守预扣，含自动吸收、问答及重试。">
+            今日按估算预扣 {st.usage.reserved.toLocaleString()} · 剩余 {Math.max(0, st.settings.dailyTokenCap - st.usage.reserved).toLocaleString()}
+          </span>
         </div>
       )}
       {msg && <p className="muted small">{msg}</p>}
@@ -266,8 +312,15 @@ function WikiPanel() {
       )}
       {st?.exists && (
         <div className="wiki-layout">
+          <div>
+          {st.drafts.length > 0 && <details open>
+            <summary>待审草稿（{st.drafts.length}）</summary>
+            <ul className="wiki-list">{st.drafts.map((item) => <li key={item.id}>
+              <button className={`link ${draft?.id === item.id ? 'on' : ''}`} disabled={busy} onClick={() => void openDraft(item.id)}>{item.title}</button>
+              <div className="muted small">{item.commitCount} 个提交 · {item.usedAi ? 'AI 草稿' : '规则草稿'}</div>
+            </li>)}</ul>
+          </details>}
           <ul className="wiki-list" data-testid="wiki-list">
-            {st.pages.length === 0 && <li className="muted">还没有页面。点「新建页面」或「吸收最近提交」。</li>}
             {st.pages.map((pg) => (
               <li key={pg.path}>
                 <button className={`link ${preview?.path === pg.path ? 'on' : ''}`} onClick={() => void openPage(pg.path)} title={pg.path}>
@@ -276,26 +329,39 @@ function WikiPanel() {
               </li>
             ))}
           </ul>
+          </div>
           {(preview || editing) && (
             <div className="wiki-preview" data-testid="wiki-preview">
               <div className="wiki-preview-h">
-                <b>{editing ? (editRel ? '编辑' : '新建') : preview?.path}</b>
+                <b>{draft ? '审核草稿' : editing ? (editRel ? '编辑' : '新建') : preview?.path}</b>
                 <div className="flex1" />
-                {!editing && preview && (
+                {!editing && preview && !preview.source && preview.path !== 'SCHEMA.md' && (
                   <button className="btn btn-xs" onClick={() => { setEditing(true); setEditRel(preview.path); setEditBody(preview.content) }} data-testid="wiki-edit">编辑</button>
                 )}
                 {editing && (
-                  <button className="btn btn-xs btn-primary" disabled={busy} onClick={() => void savePage()} data-testid="wiki-save">保存</button>
+                  <button className="btn btn-xs btn-primary" disabled={busy} onClick={() => void savePage()} data-testid="wiki-save">{draft ? '发布为主题' : '保存'}</button>
                 )}
-                <button className="btn btn-xs btn-ghost" onClick={() => { setPreview(null); setEditing(false) }}>关闭</button>
+                {draft && <button className="btn btn-xs" disabled={busy} onClick={() => void dismissDraft()}>忽略</button>}
+                {preview?.sourcePath && <button className="btn btn-xs" onClick={() => void openPage(preview.sourcePath!)}>查看 Git 来源</button>}
+                <button className="btn btn-xs btn-ghost" onClick={() => { setPreview(null); setDraft(null); setEditing(false) }}>关闭</button>
               </div>
               {editing ? (
                 <div className="col gap" style={{ padding: 8 }}>
                   <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} placeholder="标题" data-testid="wiki-edit-title" />
                   <textarea value={editBody} onChange={(e) => setEditBody(e.target.value)} rows={16} style={{ width: '100%', fontFamily: 'var(--font-mono)', fontSize: 13 }} data-testid="wiki-edit-body" />
+                  {draft && <details><summary>核对 Git 来源</summary><WikiDraftSource root={root} path={draft.sourcePath} /></details>}
                 </div>
               ) : (
-                <pre className="wiki-md">{preview?.content}</pre>
+                <div className="wiki-md" tabIndex={0}>
+                  {targetLine && <div className="muted small">引用位置 · 第 {targetLine} 行</div>}
+                  {preview?.content.split(/\r?\n/).map((line, index) => {
+                    const cite = wikiCitation(line)
+                    return <div key={index} ref={targetLine === index + 1 ? targetRef : undefined}
+                      className={targetLine === index + 1 ? 'wiki-cited-line' : undefined}>
+                      {cite ? <button className="link" onClick={() => void openPage(cite.path, cite.line)}>{cite.label}</button> : line || '\u00a0'}
+                    </div>
+                  })}
+                </div>
               )}
             </div>
           )}
@@ -304,7 +370,7 @@ function WikiPanel() {
       {st?.exists && (
         <div className="wiki-ask" data-testid="wiki-ask" style={{ marginTop: 12 }}>
           <div className="mod-hub-sec-head" style={{ marginBottom: 6 }}>
-            <b title="读取 index 与相关页后回答；无 AI 时全文搜索">问百科</b>
+            <b title="先查找相关页面，再根据可引用的摘录回答">问百科</b>
             <span className="muted">本地 Wiki 问答</span>
           </div>
           <div className="row gap" style={{ flexWrap: 'wrap' }}>
@@ -315,15 +381,17 @@ function WikiPanel() {
               {busy ? <Spinner size={12} /> : '提问'}
             </button>
           </div>
-          {askAns && (
+          {reply && (
             <div className="wiki-ask-ans" data-testid="wiki-ask-ans" style={{ marginTop: 8 }}>
               <div className="row gap" style={{ marginBottom: 6 }}>
-                <button className="btn btn-sm" disabled={busy} onClick={() => void saveAskAsPage()} data-testid="wiki-save-ask" title="把本次答案写入 pages 并更新 index/log">存为新页</button>
+                <span className="muted small">{reply.usedAi ? 'AI 回答' : '全文搜索'}{reply.message && ` · ${reply.message}`}</span>
+                <div className="flex1" />
+                <button className="btn btn-sm" disabled={busy || !reply.hits.length} onClick={() => void saveAskAsPage()} data-testid="wiki-save-ask">连同来源存为新页</button>
               </div>
-              <pre className="wiki-md" style={{ whiteSpace: 'pre-wrap' }}>{askAns}</pre>
-              {askHits.length > 0 && (
-                <ul className="wiki-list">{askHits.map((h) => (
-                  <li key={h.path}><button className="link small" onClick={() => void openPage(h.path)} title={h.path}>{h.title}</button>
+              <pre className="wiki-md">{reply.answer}</pre>
+              {reply.hits.length > 0 && (
+                <ul className="wiki-list">{reply.hits.map((h) => (
+                  <li key={h.id}><button className="link small" onClick={() => void openPage(h.path, h.line)} title={h.path}>[S{h.id}] {h.title} · 第 {h.line} 行</button>
                     {h.snippet ? <span className="muted small"> — {h.snippet}</span> : null}</li>
                 ))}</ul>
               )}
@@ -395,6 +463,7 @@ function LlmwikiEmbed() {
 }
 
 export function KnowledgeView() {
+  const { project } = useApp()
   const [sec, setSec] = useState<'arch' | 'c4' | 'wiki' | 'graph' | 'llmwiki'>('arch')
   const goSec = (id: typeof sec) => { setSec(id) }
   // 主功能全部内嵌：禁止 setView 离开 knowledge；一次只显示一个分区，页面本身不可拖拽
@@ -402,9 +471,9 @@ export function KnowledgeView() {
     <Hub id="knowledge" icon="book" title="架构与知识" lead="看懂项目「现在长什么样」（以最新提交为准），并把理解沉淀到本机 Wiki 与知识图谱。标题与卡片是普通页面，只有下方图里可以拖动缩放。" cards={[
       { icon: 'modules', title: '模块架构图', desc: 'HEAD 模块依赖可视化，内嵌本页。', action: '本页查看', needsRepo: true, onClick: () => goSec('arch'), tip: '切换到模块架构图', testid: 'k-arch' },
       { icon: 'book', title: 'C4 分层', desc: '系统 → 容器 → 组件，附源码依据。', action: '本页查看', needsRepo: true, onClick: () => goSec('c4'), tip: '切换到 C4', testid: 'k-c4-card' },
-      { icon: 'book', title: '项目 Wiki', desc: '本机知识库：新建、编辑、问答。', action: '本页查看', onClick: () => goSec('wiki'), tip: '切换到 Wiki', testid: 'k-wiki-card' },
+      { icon: 'book', title: '项目 Wiki', desc: '吸收 Git 提交、审核发布草稿、带来源问答。', action: '本页查看', onClick: () => goSec('wiki'), tip: '切换到 Wiki', testid: 'k-wiki-card' },
       { icon: 'calls', title: '知识图谱', desc: 'File / Module / Symbol 关系图。', action: '本页查看', needsRepo: true, onClick: () => goSec('graph'), tip: '切换到知识图谱', testid: 'k-graph-card' },
-      { icon: 'hook', title: 'llmwiki 钩子', desc: '安装 post-commit 模板、改输出目录。', action: '本页查看', needsRepo: true, onClick: () => goSec('llmwiki'), tip: '切换到 llmwiki', testid: 'k-llmwiki-card' }
+      { icon: 'hook', title: '仓库 llmwiki 钩子', desc: '管理向仓库目录写入的 post-commit 模板。', action: '本页查看', needsRepo: true, onClick: () => goSec('llmwiki'), tip: '切换到 llmwiki 钩子', testid: 'k-llmwiki-card' }
     ]}>
       <div className="row gap" style={{ flexWrap: 'wrap', marginBottom: 8 }} data-testid="k-sec-tabs" role="tablist">
         {([
@@ -412,7 +481,7 @@ export function KnowledgeView() {
           ['c4', 'C4'],
           ['wiki', 'Wiki'],
           ['graph', '知识图谱'],
-          ['llmwiki', 'llmwiki']
+          ['llmwiki', '仓库 Wiki 钩子']
         ] as const).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={sec === id}
             className={`btn btn-sm ${sec === id ? 'btn-primary' : ''}`}
@@ -428,7 +497,7 @@ export function KnowledgeView() {
           </div>
         </section>
       )}
-      {sec === 'wiki' && <WikiPanel />}
+      {sec === 'wiki' && <WikiPanel key={project?.root} />}
       {sec === 'graph' && <Suspense fallback={<HubPanelFallback label="知识图谱" />}><KnowledgeGraphPanel /></Suspense>}
       {sec === 'llmwiki' && <LlmwikiEmbed />}
       <p className="muted small" style={{ marginTop: 16 }} data-testid="k-codemap-note">

@@ -1787,6 +1787,9 @@ button.c4-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .wiki-preview { border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg); display: flex; flex-direction: column; max-height: 360px; }
 .wiki-preview-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); }
 .wiki-md { margin: 0; padding: 10px 12px; overflow: auto; white-space: pre-wrap; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; line-height: 1.45; }
+.wiki-cited-line { background: var(--accent-soft); color: var(--accent-text); }
+.wiki-preview > .col { overflow: auto; }
+.wiki-draft-source { max-height: 18rem; }
 @media (max-width: 900px) { .wiki-layout { grid-template-columns: 1fr; } }
 
 

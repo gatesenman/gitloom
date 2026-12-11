@@ -3,7 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangedFile, VizResult, VizScope, VizViewId, VizAIResult } from '@shared/viz'
 import type { BranchInfo } from '@shared/types'
-import { viz, git, errMsg } from '../api'
+import type { ReviewFinding, ReviewSession } from '@shared/review'
+import { viz, git, errMsg, crossReview } from '../api'
 import { clusterChangedFiles, filterFilesByCluster, CLUSTER_KIND_LABEL, type FileCluster } from '../lib/fileClusters'
 import { useApp } from '../state'
 import { Icon } from '../components/Icon'
@@ -12,8 +13,9 @@ import { parkViz, peekSoftViz, softParkViz } from '../lib/vizNav'
 import { buildSummary, buildC4, type Evidence, type Confidence, type ChangeSummary } from '../lib/changeSummary'
 import { buildReviewBrief, downloadTextFile, reviewBriefFilename } from '../lib/reviewBrief'
 import { parsePatch, type PatchLine } from '../lib/patchLines'
-import { fileReviewKey, isViewed, readFileReview, resolveReviewNote, saveReviewNote, setViewed, type FileReview } from '../lib/fileReview'
+import { fileReviewKey, isViewed, readFileReview, resolveReviewNote, reviewNoteId, saveReviewNote, setViewed, type FileReview } from '../lib/fileReview'
 import { ReviewNoteEditor, ReviewNotes } from '../components/ReviewNotes'
+import { CrossReviewPanel } from '../components/CrossReviewPanel'
 
 const CONF: Record<Confidence, { label: string; tip: string }> = {
   high: { label: '高', tip: '置信度高：有源码依赖或统计数据直接佐证' },
@@ -36,7 +38,7 @@ type Preview = {
   file?: ChangedFile
   text?: string
   lines?: PatchLine[]
-  anchor?: { side: 'a' | 'b'; line: number }
+  anchor?: { side: 'a' | 'b'; line: number; endLine?: number }
   fullDiff?: boolean
   loading?: boolean
   error?: string
@@ -58,8 +60,9 @@ function PreviewLines({ lines, anchor }: { lines: PatchLine[]; anchor?: Preview[
   return <>
     <div className="us-code-legend"><span>原行</span><span>新行</span></div>
     <div className="us-code" ref={code}>{lines.slice(start, start + DIFF_PAGE_SIZE).map((l, i) => {
-      const focused = start + i === index
-      return <div key={start + i} ref={focused ? target : undefined} className={`ln ln-${l.t}${focused ? ' ln-target' : ''}`}><span className="no">{l.b ?? ''}</span><span className="no">{l.a ?? ''}</span><span className="sign">{l.t === '@' ? '' : l.t}</span>{l.text}</div>
+      const line = anchor && l[anchor.side]
+      const focused = anchor && line !== undefined && anchor.line <= line && line <= (anchor.endLine ?? anchor.line)
+      return <div key={start + i} ref={start + i === index ? target : undefined} className={`ln ln-${l.t}${focused ? ' ln-target' : ''}`}><span className="no">{l.b ?? ''}</span><span className="no">{l.a ?? ''}</span><span className="sign">{l.t === '@' ? '' : l.t}</span>{l.text}</div>
     })}</div>
     {pages > 1 && <nav className="us-diff-pages" aria-label="差异分页">
       <button className="btn btn-sm btn-ghost" disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
@@ -79,6 +82,14 @@ function PreviewPane({ p, onClose, actions }: { p: Preview; onClose: () => void;
       {actions && <div className="us-review-actions">{actions}</div>}
     </div>
   )
+}
+
+function ArchivedPreview({ preview, close }: { preview: Preview; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialog.current?.showModal() }, [])
+  return <dialog ref={dialog} className="cross-review-dialog" aria-label="固定快照证据" onClose={close}>
+    <PreviewPane p={preview} onClose={close} />
+  </dialog>
 }
 
 function EvLinks({ ev, open }: { ev: Evidence[]; open: (e: Evidence) => void }) {
@@ -168,11 +179,11 @@ export function SummaryView() {
   const reviewKey = active && scope ? fileReviewKey(active, scope) : null
   const [reviewVersion, refreshReview] = useState(0)
   const review = useMemo(() => readFileReview(reviewKey), [reviewKey, reviewVersion])
-  const updateReview = (update: (current: FileReview) => FileReview) => {
-    if (!reviewKey) return false
+  const updateReview = (update: (current: FileReview) => FileReview, key = reviewKey) => {
+    if (!key) return false
     try {
-      const next = update(readFileReview(reviewKey))
-      localStorage.setItem(reviewKey, JSON.stringify(next))
+      const next = update(readFileReview(key))
+      localStorage.setItem(key, JSON.stringify(next))
       refreshReview((v) => v + 1)
       return true
     } catch {
@@ -191,6 +202,8 @@ export function SummaryView() {
   const [fileSearch, setFileSearch] = useState('')
   const [pv, setPv] = useState<Preview | null>(null)
   const previewRequest = useRef(0)
+  const [archived, setArchived] = useState<{ repo: string; preview: Preview } | null>(null)
+  const archiveRequest = useRef(0)
   const aiRequest = useRef<AbortController | null>(null)
   const [ai, setAi] = useState<{ running: boolean; text?: string; result?: VizAIResult; error?: string }>({ running: false })
   const [modSel, setModSel] = useState<string | null>(null)
@@ -228,6 +241,33 @@ export function SummaryView() {
       show({ title, file: f, anchor, lines: s.lines.map((l) => ({ ...l, t: ' ' })) })
     } catch (x) { show({ title, file: f, error: errMsg(x) }) }
   }, [res, fileByPath])
+  const closeArchived = () => { archiveRequest.current++; setArchived(null) }
+  const openArchived = async (sessionId: string, findingId: string, path: string, side: 'before' | 'after', start: number, end: number, ref: string) => {
+    if (!active) return
+    const req = ++archiveRequest.current
+    const anchor = { side: side === 'before' ? 'b' as const : 'a' as const, line: start, endLine: end }
+    const title = `${path}:${start}${end === start ? '' : `–${end}`} · ${side === 'before' ? '改动前' : '改动后'} ${ref.slice(0, 8)}`
+    setArchived({ repo: active, preview: { title, loading: true } })
+    try {
+      const patch = await crossReview.evidence(active, sessionId, findingId)
+      if (req === archiveRequest.current) setArchived({ repo: active, preview: { title, anchor, lines: parsePatch(patch) } })
+    } catch (e) {
+      if (req === archiveRequest.current) setArchived({ repo: active, preview: { title, error: errMsg(e) } })
+    }
+  }
+  const saveCrossNote = (session: ReviewSession, finding: ReviewFinding) => {
+    const { evidence } = finding
+    const revision = evidence.version.fileRevision
+    if (!active || evidence.status !== 'verified' || !revision) return false
+    const saved = updateReview((current) => saveReviewNote(current, {
+      id: `${session.id}:${finding.id}`, revision, path: evidence.file, side: evidence.side, line: evidence.startLine,
+      origin: { sessionId: session.id, findingId: finding.id, endLine: evidence.endLine },
+      beforeRef: session.beforeRef, afterRef: session.afterRef,
+      text: `${finding.title}\n${finding.description}\n修复建议：${finding.suggestion}\n来源：${finding.source.profileName} / ${finding.source.model}`
+    }), fileReviewKey(active, session.scope))
+    if (saved) toast('ok', '已加入该审阅范围的待修项')
+    return saved
+  }
   const deep = (tab: VizViewId, focusPath?: string) => {
     if (!res) return
     parkViz({ repo: res.repo, scope: res.scope, snapshotId: res.id, tab, focusPath })
@@ -294,7 +334,7 @@ export function SummaryView() {
   const rotated = [...matchingFiles.slice(currentIndex + 1), ...matchingFiles.slice(0, Math.max(0, currentIndex))]
   const nextFile = rotated.find((f) => !isViewed(review, fileByPath.get(f.path)))
   const openNext = nextFile ? () => void openFile({ file: nextFile.path }) : undefined
-  const noteFor = pv?.file?.revision ? review.notes.find((n) => n.revision === pv.file?.revision) : undefined
+  const noteFor = pv?.file?.revision ? review.notes.find((n) => !n.id && n.revision === pv.file?.revision) : undefined
   const canUseSummary = !!sum && !busy && !err
   const draftFile = pv?.file
   const revision = draftFile?.revision
@@ -322,14 +362,23 @@ export function SummaryView() {
         <button className="btn btn-sm btn-ghost" onClick={() => void exportBrief('copy')} disabled={!canUseSummary} title="复制审阅一页纸到剪贴板" data-testid="us-copy-brief">复制一页纸</button>
         </div>
       </div>
+      {active && <CrossReviewPanel key={active} repo={active} snapshot={canUseSummary ? res : null} saveNote={saveCrossNote}
+        openEvidence={(session, { id, evidence }) => void openArchived(session.id, id, evidence.file, evidence.side,
+          evidence.startLine, evidence.endLine, evidence.version.object)} />}
+      {archived && archived.repo === active && <ArchivedPreview preview={archived.preview} close={closeArchived} />}
       {!!review.notes.length && <ReviewNotes notes={review.notes}
         open={(n) => {
+          if (n.origin && n.side && n.line) {
+            const { sessionId, findingId, endLine } = n.origin
+            const ref = n.side === 'before' ? n.beforeRef : n.afterRef
+            return () => void openArchived(sessionId, findingId, n.path, n.side!, n.line!, endLine, ref)
+          }
           const file = canUseSummary ? fileByRevision.get(n.revision) : undefined
           if (!file) return
           const path = n.side === 'before' ? file.oldPath ?? file.path : file.path
           return () => void openFile({ file: path, line: n.line, side: n.side })
         }}
-        resolve={(n) => updateReview((current) => resolveReviewNote(current, n.revision))} />}
+        resolve={(n) => updateReview((current) => resolveReviewNote(current, reviewNoteId(n)))} />}
       {!active ? <Empty icon="repo" title="还没有选择仓库" text="在左侧选择一个仓库，这里会用三步讲清楚它改了什么。" />
         : !scope ? (k === 'range'
           ? <Empty icon="compare" title="指定提交范围" text="输入起始提交或标签。结束提交默认为 HEAD。" />

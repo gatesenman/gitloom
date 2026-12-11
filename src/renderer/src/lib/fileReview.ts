@@ -1,6 +1,8 @@
 import type { ChangedFile, VizScope } from '@shared/viz'
 
 export interface ReviewNote {
+  id?: string
+  origin?: { sessionId: string; findingId: string; endLine: number }
   path: string
   revision: string
   beforeRef: string
@@ -9,6 +11,8 @@ export interface ReviewNote {
   line?: number
   text: string
 }
+
+export const reviewNoteId = (note: ReviewNote) => note.id ?? note.revision
 
 export interface FileReview {
   viewed: Record<string, true>
@@ -39,12 +43,13 @@ export function setViewed(review: FileReview, revision: string, viewed: boolean)
 }
 
 export function saveReviewNote(review: FileReview, note: ReviewNote): FileReview {
-  const notes = review.notes.some((n) => n.revision === note.revision)
-    ? review.notes.map((n) => n.revision === note.revision ? note : n)
+  const id = reviewNoteId(note)
+  const notes = review.notes.some((n) => reviewNoteId(n) === id)
+    ? review.notes.map((n) => reviewNoteId(n) === id ? note : n)
     : [...review.notes, note]
   return { ...review, notes }
 }
 
-export function resolveReviewNote(review: FileReview, revision: string): FileReview {
-  return { ...review, notes: review.notes.filter((n) => n.revision !== revision) }
+export function resolveReviewNote(review: FileReview, id: string): FileReview {
+  return { ...review, notes: review.notes.filter((n) => reviewNoteId(n) !== id) }
 }

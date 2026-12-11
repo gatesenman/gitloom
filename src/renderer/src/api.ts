@@ -189,6 +189,16 @@ export const viz = {
   save: (name: string, data: string, encoding?: 'utf8' | 'base64') => window.api.vizSave(name, data, encoding)
 }
 
+export const crossReview = {
+  sources: () => window.api.reviewSources(),
+  list: (repo: string) => window.api.reviewList(repo),
+  get: (repo: string, id: string) => window.api.reviewGet(repo, id),
+  start: (req: import('@shared/review').StartReview) => window.api.reviewStart(req),
+  retry: (repo: string, id: string, profileId: string) => window.api.reviewRetry(repo, id, profileId),
+  cancel: (repo: string, id: string, profileId: string) => window.api.reviewCancel(repo, id, profileId),
+  evidence: (repo: string, id: string, findingId: string) => window.api.reviewEvidence(repo, id, findingId)
+}
+
 export function errMsg(e: unknown): string {
   const m = (e as Error)?.message ?? String(e)
   return m.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')

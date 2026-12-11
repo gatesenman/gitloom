@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ReviewNote } from '../lib/fileReview'
+import { reviewNoteId, type ReviewNote } from '../lib/fileReview'
 
 export function reviewNoteLocation(note: ReviewNote): string {
   if (!note.line) return note.path
@@ -18,7 +18,7 @@ export function ReviewNotes({ notes, open, resolve }: {
         {notes.map((note) => {
           const reopen = open(note)
           return (
-            <li key={note.revision}>
+            <li key={reviewNoteId(note)}>
               <div className="us-review-note-head">
                 {reopen
                   ? <button className="btn btn-xs btn-ghost" onClick={reopen}>{reviewNoteLocation(note)}</button>

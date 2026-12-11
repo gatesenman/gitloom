@@ -14,6 +14,8 @@ import { DEFAULT_IGNORE, probeRepo } from './git/discovery'
 import { buildPrompt, chat, unfence } from './ai'
 import { callProfile, listProfileModels, migrateAI, chatWithFallback, resolveCandidates } from './aiClient'
 import { VizService, type VizDeps } from './viz/service'
+import { ReviewService } from './review/service'
+import type { StartReview } from '../shared/review'
 import { VizPool } from './viz/pool'
 import { gitSpawn } from './viz/local'
 import type { VizRequest } from '../shared/viz'
@@ -247,6 +249,14 @@ function registerIpc(): void {
     }
   }
   const viz = new VizService(vizDeps)
+  const review = new ReviewService(path.join(path.dirname(store.file), 'review-sessions-v1'), viz, () => store.settings.ai)
+  ipcMain.handle('review:sources', () => review.sources())
+  ipcMain.handle('review:list', (_e, repo: string) => review.list(repo))
+  ipcMain.handle('review:get', (_e, repo: string, id: string) => review.get(repo, id))
+  ipcMain.handle('review:start', (_e, req: StartReview) => review.start(req))
+  ipcMain.handle('review:retry', (_e, repo: string, id: string, profileId: string) => review.retry(repo, id, profileId))
+  ipcMain.handle('review:cancel', (_e, repo: string, id: string, profileId: string) => review.cancel(repo, id, profileId))
+  ipcMain.handle('review:evidence', (_e, repo: string, id: string, findingId: string) => review.evidence(repo, id, findingId))
   ipcMain.handle('viz:analyze', (e, req: VizRequest, reqId?: string) => track(reqId, async (signal) => {
     let last = 0
     const slow = Number(process.env.GITLOOM_VIZ_SLOWMO ?? 0)   // e2e: make 停止 testable on tiny / cached fixtures

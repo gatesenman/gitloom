@@ -49,6 +49,13 @@ const api = {
   // 变更可视化
   vizAnalyze: (req: unknown, reqId?: string) => ipcRenderer.invoke('viz:analyze', req, reqId),
   vizResume: (id: string, repo: string) => ipcRenderer.invoke('viz:resume', id, repo) as Promise<import('../shared/viz').VizResult>,
+  reviewSources: () => ipcRenderer.invoke('review:sources') as Promise<import('../shared/review').ReviewSource[]>,
+  reviewList: (repo: string) => ipcRenderer.invoke('review:list', repo) as Promise<import('../shared/review').ReviewSessionSummary[]>,
+  reviewGet: (repo: string, id: string) => ipcRenderer.invoke('review:get', repo, id) as Promise<import('../shared/review').ReviewSession>,
+  reviewStart: (req: import('../shared/review').StartReview) => ipcRenderer.invoke('review:start', req) as Promise<import('../shared/review').ReviewSession>,
+  reviewRetry: (repo: string, id: string, profileId: string) => ipcRenderer.invoke('review:retry', repo, id, profileId) as Promise<import('../shared/review').ReviewSession>,
+  reviewCancel: (repo: string, id: string, profileId: string) => ipcRenderer.invoke('review:cancel', repo, id, profileId) as Promise<void>,
+  reviewEvidence: (repo: string, id: string, findingId: string) => ipcRenderer.invoke('review:evidence', repo, id, findingId) as Promise<string>,
   tasksState: () => ipcRenderer.invoke('tasks:state'),
   tasksTemplates: () => ipcRenderer.invoke('tasks:templates'),
   tasksSave: (t: unknown) => ipcRenderer.invoke('tasks:save', t),

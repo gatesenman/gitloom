@@ -18,6 +18,8 @@ export type VizScope =
 export interface VizRequest {
   repo: string
   scope: VizScope
+  /** Compare the latest working or staged tree to the after side of this result. */
+  since?: string
   /** path prefix / folder / package filter (repo-relative, posix) */
   filter?: string
   /** neighbour hops kept around changed nodes in the call/class graphs (1..3) */
@@ -116,6 +118,7 @@ export interface VizResult {
   beforeLabel: string
   afterLabel: string
   capturedAt?: number
+  since?: { capturedAt: number; headRef: string }
   /** stable key for AI caching and reading progress */
   key: string
   files: ChangedFile[]

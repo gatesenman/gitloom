@@ -63,22 +63,23 @@ export function useAnalysis(repo: string | null, scope: VizScope | null, initial
   const ctl = useRef<AbortController | null>(null)
   const pending = useRef(initialSnapshot)
   const key = JSON.stringify([repo, scope])
-  const run = useCallback(async () => {
+  const run = useCallback(async (since?: string) => {
     if (!repo || !scope) return
     ctl.current?.abort(); const c = new AbortController(); ctl.current = c
-    setBusy(true); setErr(null); setRes(null); setProg('')
+    setBusy(true); setErr(null); setProg('')
+    if (!since) setRes(null)
     const snapshotId = pending.current
     pending.current = undefined
     try {
       const r = snapshotId ? await viz.resume(snapshotId, repo)
-        : await viz.analyze({ repo, scope, hops: 2 }, (p) => { if (!c.signal.aborted) setProg(p.text) }, c.signal)
+        : await viz.analyze({ repo, scope, since, hops: 2 }, (p) => { if (!c.signal.aborted) setProg(p.text) }, c.signal)
       if (!c.signal.aborted) setRes(r)
     }
     catch (e) { if (!c.signal.aborted) setErr(errMsg(e)) } finally { if (!c.signal.aborted) setBusy(false) }
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void run(); return () => ctl.current?.abort() }, [run])
   const current = res && res.repo === repo && JSON.stringify(res.scope) === JSON.stringify(scope) ? res : null
-  return { res: current, busy, err, prog, run }
+  return { res: current, busy, err, prog, run, clearError: () => setErr(null) }
 }
 
 type ScopeK = 'working' | 'staged' | 'commit' | 'refs'
@@ -104,8 +105,8 @@ export function SummaryView() {
     return () => { alive = false }
   }, [active])
   const scope: VizScope | null = useMemo(() => k === 'working' || k === 'staged' ? { kind: k } : k === 'commit' ? { kind: 'commit', sha: 'HEAD' } : base && head && base !== head ? { kind: 'refs', base, head } : null, [k, base, head])
-  const initialSnapshot = previous?.snapshotId && JSON.stringify(previous.scope) === JSON.stringify(scope) ? previous.snapshotId : undefined
-  const { res, busy, err, prog, run } = useAnalysis(active, scope, initialSnapshot)
+  const initialSnapshot = previous && previous.repo === active && !previous.filter && JSON.stringify(previous.scope) === JSON.stringify(scope) ? previous.snapshotId : undefined
+  const { res, busy, err, prog, run, clearError } = useAnalysis(active, scope, initialSnapshot)
   useEffect(() => {
     if (active && scope && res) softParkViz({ repo: active, scope, snapshotId: res.id })
   }, [active, res, scope])
@@ -189,7 +190,7 @@ export function SummaryView() {
     const paths = sum.files.map((f) => f.path)
     const range = res.scope.kind === 'refs'
       ? `${res.beforeRef}..${res.afterRef}`
-      : res.capturedAt ? res.beforeRef : res.afterRef
+      : res.since?.headRef ?? (res.capturedAt ? res.beforeRef : res.afterRef)
     setAuthorsBusy(true)
     void git.fileAuthors(res.repo, paths, { range, max: 100 }).then((rows) => {
       if (cancelled) return
@@ -205,6 +206,7 @@ export function SummaryView() {
     return () => { cancelled = true }
   }, [res, sum])
   const clusteredFiles = filterFilesByCluster(files, clusters, clusterSel)
+  const canUseSummary = !!sum && !busy && !err
 
   return (
     <div className="us-root" data-testid="summary-view">
@@ -218,24 +220,26 @@ export function SummaryView() {
           <span className="muted">→</span>
           <select value={head} onChange={(e) => setHead(e.target.value)} title="对比分支（改动之后）" data-testid="us-head">{branches.map((b) => <option key={b.fullRef} value={b.name}>{b.name}</option>)}</select>
         </>}
-        <button className="btn btn-sm btn-ghost" onClick={() => void run()} disabled={busy || !scope} title="重新读取 Git 并生成新的审阅快照" aria-label="刷新审阅快照"><Icon name="fetch" size={13} /></button>
+        <button className="btn btn-sm btn-ghost" onClick={() => void run()} disabled={busy || !scope} title={res?.since ? '重新读取当前改动并与 HEAD 比较' : '重新读取 Git 并生成新的审阅快照'} aria-label={res?.since ? '查看完整改动' : '刷新审阅快照'}><Icon name="fetch" size={13} />{res?.since && '查看完整改动'}</button>
+        {res?.capturedAt && <button className="btn btn-sm" onClick={() => void run(res.id)} disabled={busy} title="将当前文件与本次审阅的快照比较" data-testid="us-review-new"><Icon name="compare" size={13} />只看新改动</button>}
         <div className="flex1" />
         <div className="us-deep" role="group" aria-label="打开可视化与导出">
-        <button className="btn btn-sm btn-primary" onClick={openViz} disabled={!res || !sum?.stats.files} title="沿用当前审阅快照" data-testid="us-open-viz"><Icon name="tour" size={13} /><span className="lbl">{res?.tour?.groups.length ? '按路线读代码' : '在地图中看改动'}</span></button>
-        <button className="btn btn-sm" onClick={() => void exportBrief('download')} disabled={!sum} title="导出 Markdown 审阅一页纸（范围、风险、文件列表）" data-testid="us-export-brief"><Icon name="file" size={13} /><span className="lbl">导出审阅一页纸</span></button>
-        <button className="btn btn-sm btn-ghost" onClick={() => void exportBrief('copy')} disabled={!sum} title="复制审阅一页纸到剪贴板" data-testid="us-copy-brief">复制一页纸</button>
+        <button className="btn btn-sm btn-primary" onClick={openViz} disabled={!canUseSummary || !sum?.stats.files} title="沿用当前审阅快照" data-testid="us-open-viz"><Icon name="tour" size={13} /><span className="lbl">{res?.tour?.groups.length ? '按路线读代码' : '在地图中看改动'}</span></button>
+        <button className="btn btn-sm" onClick={() => void exportBrief('download')} disabled={!canUseSummary} title="导出 Markdown 审阅一页纸（范围、风险、文件列表）" data-testid="us-export-brief"><Icon name="file" size={13} /><span className="lbl">导出审阅一页纸</span></button>
+        <button className="btn btn-sm btn-ghost" onClick={() => void exportBrief('copy')} disabled={!canUseSummary} title="复制审阅一页纸到剪贴板" data-testid="us-copy-brief">复制一页纸</button>
         </div>
       </div>
       {!active ? <Empty icon="repo" title="还没有选择仓库" text="在左侧选择一个仓库，这里会用三步讲清楚它改了什么。" />
         : !scope ? <Empty icon="branch" title="选两个不同的分支" text="「比较分支」需要基准和对比两个不同的分支，例如 main → 你的功能分支。" />
         : busy ? <Loading text={`正在分析改动… ${prog}`} />
-        : err ? <Empty icon="warn" tone="err" title="分析失败" text={err} action={{ label: '重试', onClick: () => void run() }} />
+        : err ? <Empty icon="warn" tone="err" title="分析失败" text={err} action={res ? { label: '返回上次快照', onClick: clearError } : { label: '重试', onClick: () => void run() }} />
+        : res?.since && !sum?.stats.files ? <Empty icon="ok" title="自上次快照起没有新改动" text={`${res.beforeLabel} → ${res.afterLabel}`} />
         : sum && sum.stats.files === 0 ? <Empty icon="ok" title={k === 'working' ? '工作区很干净' : k === 'staged' ? '暂存区没有改动' : '这里没有改动'} text={k === 'working' ? '可以查看最新提交。' : k === 'staged' ? '切换到工作区查看未暂存的内容。' : '两侧内容相同。'} action={k === 'working' ? { label: '看最新提交', onClick: () => setK('commit') } : { label: '看工作区改动', onClick: () => setK('working') }} />
         : sum && res && (
           <div className="us-body">
             <div className="us-main">
               <section className="us-card" data-testid="us-global">
-                <h3 title="整体统计，全部由静态分析得出">① 全局摘要</h3>
+                <h3 title="整体统计，全部由静态分析得出">{res.since ? '自上次快照起的改动' : '① 全局摘要'}</h3>
                 <div className="muted small" title={res.capturedAt ? new Date(res.capturedAt).toLocaleString() : undefined}>{res.beforeLabel} → {res.afterLabel}</div>
                 <p className="us-headline" data-testid="us-headline">{sum.headline.text} <ConfBadge c={sum.headline.confidence} /></p>
                 <div className="us-stats">

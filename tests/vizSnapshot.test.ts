@@ -96,6 +96,62 @@ describe('review snapshots', () => {
     expect(await viz.patch(work.id, 'doc.md')).toContain('+<<<<<<< HEAD')
     expect(sh(repo, 'ls-files', '--unmerged')).toBe(before)
   }, 20_000)
+
+  it('shows only edits since the last working snapshot and retains both versions through cache eviction', async () => {
+    const viz = newService()
+    const repo = repoFixture()
+    const scope = { kind: 'working' } as const
+    write(repo, 'first.ts', 'export const first = "head"\n')
+    write(repo, 'second.ts', 'export const second = "head"\n')
+    commitAll(repo, 'initial')
+    write(repo, 'first.ts', 'export const first = "already reviewed"\n')
+    write(repo, 'second.ts', 'export const second = "reviewed baseline"\n')
+    const baseline = await viz.analyze({ repo, scope })
+
+    write(repo, 'second.ts', 'export const second = "new edit"\n')
+    const delta = await viz.analyze({ repo, scope, since: baseline.id })
+    expect(delta.beforeRef).toBe(baseline.afterRef)
+    expect(delta.since).toEqual({ capturedAt: baseline.capturedAt, headRef: baseline.beforeRef })
+    expect(delta.files.map((f) => f.path)).toEqual(['second.ts'])
+    await expect(viz.analyze({ repo, scope: { kind: 'staged' }, since: delta.id })).rejects.toThrow('同一范围')
+    await expect(viz.analyze({ repo: 'another-repo', scope, since: delta.id })).rejects.toThrow('同一仓库')
+
+    const noChange = await viz.analyze({ repo, scope, since: delta.id })
+    expect(noChange.files).toEqual([])
+    expect(noChange.warnings).toContain('自上次快照起没有新改动')
+    write(repo, 'second.ts', 'export const second = "later on disk"\n')
+    for (let i = 0; i < 8; i++) await viz.analyze({ repo, scope: { kind: 'commit', sha: 'HEAD' } })
+    expect(() => viz.resume(baseline.id, repo)).toThrow('已过期')
+    await expect(viz.analyze({ repo, scope, since: baseline.id })).rejects.toThrow('已过期')
+    expect(await viz.contents(delta.id, 'second.ts', 'second.ts')).toEqual({
+      original: 'export const second = "reviewed baseline"\n', modified: 'export const second = "new edit"\n'
+    })
+    const patch = await viz.patch(delta.id, 'second.ts')
+    expect(patch).toContain('-export const second = "reviewed baseline"')
+    expect(patch).toContain('+export const second = "new edit"')
+    const next = await viz.analyze({ repo, scope, since: noChange.id })
+    expect(next.beforeRef).toBe(delta.afterRef)
+    expect(await viz.patch(next.id, 'second.ts')).toContain('+export const second = "later on disk"')
+  }, 25_000)
+
+  it('compares staged snapshots even when the working file has moved on', async () => {
+    const viz = newService()
+    const repo = repoFixture()
+    const scope = { kind: 'staged' } as const
+    write(repo, 'doc.md', 'initial\n')
+    commitAll(repo, 'initial')
+    write(repo, 'doc.md', 'staged baseline\n')
+    sh(repo, 'add', 'doc.md')
+    const baseline = await viz.analyze({ repo, scope })
+
+    write(repo, 'doc.md', 'next staged edit\n')
+    sh(repo, 'add', 'doc.md')
+    write(repo, 'doc.md', 'unstaged edit\n')
+    const index = readFileSync(join(repo, '.git', 'index'))
+    const delta = await viz.analyze({ repo, scope, since: baseline.id })
+    expect(readFileSync(join(repo, '.git', 'index'))).toEqual(index)
+    expect(await viz.contents(delta.id, 'doc.md', 'doc.md')).toEqual({ original: 'staged baseline\n', modified: 'next staged edit\n' })
+  }, 20_000)
 })
 
 it('traces callers on each side without constructing a path from mixed revisions', () => {

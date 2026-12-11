@@ -14,7 +14,7 @@ import { GraphDiff, type CompareMode, type ExportApi } from '../components/viz/G
 import { SequenceView } from '../components/viz/SequenceView'
 import { NodePanel, type VizSel } from '../components/viz/NodePanel'
 import { setElkFactory, type LayoutKind } from '../lib/vizLayout'
-import { takeViz, peekSoftViz, type VizHandoff } from '../lib/vizNav'
+import { takeViz, peekSoftViz, softParkViz, type VizHandoff } from '../lib/vizNav'
 import { STATUS_SIGN } from '../lib/vizGraph'
 import { natCmp } from '../lib/codemap'
 import { CodeMapView, type CodeMapApi, type MapDisplay } from '../components/viz/CodeMapView'
@@ -145,25 +145,27 @@ export default function VizView() {
   const [running, setRunning] = useState(false)
   const ctl = useRef<AbortController | null>(null)
   const pendingFocus = useRef<{ id: string; nodeId: string } | null>(null)
-  const analyze = useCallback(async (scope: VizScope, f: string, snapshotId?: string, focusPath?: string) => {
+  const analyze = useCallback(async (scope: VizScope, f: string, opts: { snapshotId?: string; focusPath?: string; since?: string } = {}) => {
     if (!active) return
+    const { snapshotId, focusPath, since } = opts
     ctl.current?.abort()
     const c = new AbortController(); ctl.current = c
     setRunning(true); setError(null); setProg({ phase: 'git', done: 0, total: 1, text: snapshotId ? '打开审阅快照…' : '准备…' })
     if (snapshotId) setResult(null)
     try {
       const r = snapshotId ? await viz.resume(snapshotId, active)
-        : await viz.analyze({ repo: active, scope, filter: f || undefined, hops: 2 }, (p) => {
+        : await viz.analyze({ repo: active, scope, filter: f || undefined, since, hops: 2 }, (p) => {
           if (!c.signal.aborted) setProg(p)
         }, c.signal)
       if (ctl.current !== c || c.signal.aborted) return
       pendingFocus.current = focusPath ? { id: r.id, nodeId: `p:${focusPath}` } : null
       setResult(r)
+      if (!knowledgeGraphOnly && r.capturedAt && !r.filter) softParkViz({ repo: active, scope: r.scope, snapshotId: r.id })
     } catch (e) {
       if (ctl.current !== c) return
       setError((e as Error).name === 'AbortError' ? '已取消分析' : errMsg(e))
     } finally { if (ctl.current === c) { setRunning(false); setProg(null) } }
-  }, [active])
+  }, [active, knowledgeGraphOnly])
   const cancel = () => { ctl.current?.abort(); ctl.current = null; setRunning(false); setProg(null); setError('已取消分析') }
   const run = () => void analyze(scopeOf(), filter.trim())
   const applyHandoff = useCallback((h: VizHandoff) => {
@@ -177,7 +179,7 @@ export default function VizView() {
       setTab(h.tab)
       if (h.tab === 'tour') setTourSrc('static')
     }
-    void analyze(s, h.filter ?? '', h.snapshotId, h.focusPath)
+    void analyze(s, h.filter ?? '', h)
   }, [analyze, knowledgeGraphOnly])
   // first open: a parked request from another view, else working tree (or HEAD when clean)
   const booted = useRef<string | null>(null)
@@ -400,6 +402,7 @@ export default function VizView() {
   }
   const graphTab = tab !== 'sequence'
   const aiOnly = (tab === 'arch' && archSrc === 'ai' && !aiRes?.arch) || (tab === 'flow' && flowSrc === 'biz' && !aiRes?.flows.length)
+  const currentScope = result && JSON.stringify(result.scope) === JSON.stringify(scopeOf()) && (result.filter ?? '') === filter.trim()
 
   if (!active) return null
   return (
@@ -419,14 +422,16 @@ export default function VizView() {
         <button className="btn btn-sm" onClick={(e) => presetMenu(e.currentTarget)} title="常用对比：发版以来、两个标签之间、当前分支 ↔ main、未推送的提交…" data-testid="viz-presets"><Icon name="compare" size={13} /><span className="lbl-sm">快捷对比</span><Icon name="chevron-down" size={11} /></button>
         <div className="vz-filter"><Icon name="folder" size={13} /><input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="路径 / 模块过滤（可选）" aria-label="路径过滤" data-testid="viz-filter" onKeyDown={(e) => e.key === 'Enter' && run()} /></div>
         {running ? <button className="btn btn-sm" onClick={cancel} data-testid="viz-cancel"><Icon name="stop" size={13} />停止</button>
-          : <button className="btn btn-sm btn-primary" onClick={run} data-testid="viz-run"><Icon name={result ? 'fetch' : 'play'} size={13} />{result && JSON.stringify(result.scope) === JSON.stringify(scopeOf()) && (result.filter ?? '') === filter.trim() ? '刷新快照' : '分析'}</button>}
+          : <button className="btn btn-sm btn-primary" onClick={run} data-testid="viz-run"><Icon name={result ? 'fetch' : 'play'} size={13} />{currentScope ? (result.since ? '查看完整改动' : '刷新快照') : '分析'}</button>}
+        {!running && currentScope && result.capturedAt && <button className="btn btn-sm" onClick={() => void analyze(result.scope, result.filter ?? '', { since: result.id })} title="将当前文件与本次审阅的快照比较" data-testid="viz-review-new"><Icon name="compare" size={13} />只看新改动</button>}
       </div>
       {running && prog && <div className="vz-prog" data-testid="viz-progress"><Spinner size={12} /><span>{prog.text}</span>{prog.total > 1 && <div className="vz-bar"><i style={{ width: `${Math.min(100, (prog.done / prog.total) * 100)}%` }} /></div>}</div>}
       {error && !running && <div className="vz-err" data-testid="viz-error"><Icon name="warn" size={14} />{error}<button className="btn btn-sm" onClick={run}>重新分析</button></div>}
       {result && (<>
         {/* ---------------- summary strip */}
         <div className="vz-summary" data-testid="viz-summary">
-          <span className="vz-range" title={`${result.beforeLabel} → ${result.afterLabel}`}><b>{scopeLabel(result.scope)}</b>{result.filter && <em> · {result.filter}</em>}</span>
+          <span className="vz-range" title={`${result.beforeLabel} → ${result.afterLabel}`}><b>{result.since ? `${scopeLabel(result.scope)} · 复审` : scopeLabel(result.scope)}</b>{result.filter && <em> · {result.filter}</em>}</span>
+          {result.since && <time className="muted small nw" dateTime={new Date(result.since.capturedAt).toISOString()} title={result.beforeLabel}>{new Date(result.since.capturedAt).toLocaleTimeString()} →</time>}
           {result.capturedAt && <time className="muted small nw" dateTime={new Date(result.capturedAt).toISOString()} title={result.afterLabel}>{new Date(result.capturedAt).toLocaleTimeString()} 的快照</time>}
           {SUMMARY.map((s) => <Chip key={s.k} c={result.summary[s.k]} label={s.label} onClick={() => setTab(s.tab)} />)}
           {aiRes?.headline && <span className={`vz-headline risk-${aiRes.risk ?? 'low'}`} title={`AI · ${aiRes.model}`}><Icon name="wand" size={12} />{aiRes.headline}{aiRes.risk && <em>{aiRes.risk === 'high' ? '高风险' : aiRes.risk === 'medium' ? '中风险' : '低风险'}</em>}</span>}

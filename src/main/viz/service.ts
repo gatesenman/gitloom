@@ -38,9 +38,22 @@ export interface VizDeps {
 export interface VizProgress { phase: 'git' | 'parse' | 'model' | 'done'; done: number; total: number; text: string }
 
 interface Entry { path: string; sha: string }
-interface Snapshot { dir: string; tree: string; env: NodeJS.ProcessEnv; capturedAt: number }
+interface Snapshot { dir: string; tree: string; env: NodeJS.ProcessEnv; capturedAt: number; users: number }
+interface SnapshotPair { current: Snapshot; previous?: Snapshot; env: NodeJS.ProcessEnv }
 interface ResolvedRange { before: string; after: string; beforeLabel: string; afterLabel: string }
-interface Stored { result: VizResult; before: SideModel; after: SideModel; snapshot?: Snapshot }
+interface Stored { result: VizResult; before: SideModel; after: SideModel; snapshots?: SnapshotPair }
+
+function release(snapshot?: Snapshot): Promise<void> | undefined {
+  if (snapshot && --snapshot.users === 0) return removeScratch(snapshot.dir)
+}
+
+async function readSnapshot<T>(pair: SnapshotPair | undefined, read: (env?: NodeJS.ProcessEnv) => Promise<T>): Promise<T> {
+  if (!pair) return read()
+  pair.current.users++
+  if (pair.previous) pair.previous.users++
+  try { return await read(pair.env) }
+  finally { await Promise.all([release(pair.current), release(pair.previous)]) }
+}
 
 export class VizService {
   private facts = new Map<string, FileFacts>()
@@ -107,7 +120,7 @@ export class VizService {
       }
       const tree = (await this.git(repo, [...config, 'write-tree'], false, env)).trim()
       env.GIT_ATTR_SOURCE = tree
-      return { dir, tree, env, capturedAt: Date.now() }
+      return { dir, tree, env, capturedAt: Date.now(), users: 1 }
     } catch (e) {
       await removeScratch(dir)
       throw e
@@ -220,26 +233,57 @@ export class VizService {
     const t0 = Date.now()
     signal?.throwIfAborted()
     onProgress?.({ phase: 'git', done: 0, total: 1, text: '解析范围…' })
-    const r = await this.resolve(req.repo, req.scope)
     const kind = req.scope.kind
-    const snapshot = kind === 'working' || kind === 'staged' ? await this.capture(req.repo, kind) : undefined
-    if (snapshot) {
-      r.after = snapshot.tree
-      r.afterLabel += ` · ${snapshot.tree.slice(0, 7)}`
+    let previous: Snapshot | undefined
+    if (req.since !== undefined) {
+      const baseline = this.requireResult(req.since)
+      if (baseline.result.repo !== req.repo || baseline.result.scope.kind !== kind || !baseline.snapshots) {
+        throw new Error('只能对比同一仓库、同一范围的工作区或暂存区快照')
+      }
+      // Retain just the previous after-side tree. Consecutive re-reviews never extend a chain.
+      previous = baseline.snapshots.current
+      previous.users++
     }
+    let current: Snapshot | undefined
     try {
-      const result = await this.analyzeTrees(req, r, t0, snapshot, onProgress, signal)
+      const r = await this.resolve(req.repo, req.scope)
+      const since = previous && { capturedAt: previous.capturedAt, headRef: r.before }
+      if (kind === 'working' || kind === 'staged') {
+        current = await this.capture(req.repo, kind)
+        r.after = current.tree
+        r.afterLabel += ` · ${current.tree.slice(0, 7)}`
+      }
+      if (previous) {
+        r.before = previous.tree
+        r.beforeLabel = `上次快照 ${new Date(previous.capturedAt).toLocaleString()} · ${previous.tree.slice(0, 7)}`
+      }
+      const snapshots = current && this.pair(current, previous)
+      const stored = await this.analyzeTrees(req, r, t0, snapshots, since, onProgress, signal)
+      signal?.throwIfAborted()
       onProgress?.({ phase: 'done', done: 1, total: 1, text: '完成' })
-      return result
+      this.stored.set(stored.result.id, stored)
+      if (this.stored.size > 10) {
+        const [id, evicted] = this.stored.entries().next().value!
+        this.stored.delete(id)
+        await Promise.all([release(evicted.snapshots?.current), release(evicted.snapshots?.previous)])
+      }
+      return stored.result
     } catch (e) {
-      if (snapshot) await removeScratch(snapshot.dir)
+      await Promise.all([release(current), release(previous)])
       throw e
     }
   }
 
-  private async analyzeTrees(req: VizRequest, r: ResolvedRange, t0: number, snapshot?: Snapshot, onProgress?: (p: VizProgress) => void, signal?: AbortSignal): Promise<VizResult> {
+  private pair(current: Snapshot, previous?: Snapshot): SnapshotPair {
+    if (!previous) return { current, env: current.env }
+    const alternates = [JSON.stringify(join(previous.dir, 'objects')), current.env.GIT_ALTERNATE_OBJECT_DIRECTORIES]
+    const env = { ...current.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates.filter(Boolean).join(delimiter) }
+    return { current, previous, env }
+  }
+
+  private async analyzeTrees(req: VizRequest, r: ResolvedRange, t0: number, snapshots: SnapshotPair | undefined, since: VizResult['since'], onProgress?: (p: VizProgress) => void, signal?: AbortSignal): Promise<Stored> {
     const repo = req.repo
-    const env = snapshot?.env
+    const env = snapshots?.env
     const filter = (req.filter ?? '').replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '')
     const inFilter = (p: string) => !filter || p === filter || p.startsWith(filter + '/')
     signal?.throwIfAborted()
@@ -318,7 +362,7 @@ export class VizService {
     const langs: Record<string, number> = {}
     for (const f of aFacts.length ? aFacts : bFacts) langs[f.lang] = (langs[f.lang] ?? 0) + 1
     const result: VizResult = {
-      id: randomUUID(), repo, scope: req.scope, filter: filter || undefined, capturedAt: snapshot?.capturedAt,
+      id: randomUUID(), repo, scope: req.scope, filter: filter || undefined, capturedAt: snapshots?.current.capturedAt, since,
       beforeRef: r.before, afterRef: r.after, beforeLabel: r.beforeLabel, afterLabel: r.afterLabel,
       key: createHash('sha256').update(JSON.stringify([repo, r.before, r.after, filter, req.hops])).digest('hex'),
       files: changed, ...views, map, tour,
@@ -327,16 +371,10 @@ export class VizService {
       warnings: [
         ...(truncatedFiles ? [`仓库较大：只分析了改动所在的目录（跳过 ${truncatedFiles} 个文件）`] : []),
         ...(changed.length && !changed.some((f) => f.lang) ? ['这次改动里没有可分析的源代码文件（只改了文档、配置或二进制）'] : []),
-        ...(!changed.length ? [`${scopeLabel(req.scope)}没有改动${filter ? `（过滤：${filter}）` : ''}`] : [])
+        ...(!changed.length ? [`${since ? '自上次快照起没有新改动' : `${scopeLabel(req.scope)}没有改动`}${filter ? `（过滤：${filter}）` : ''}`] : [])
       ]
     }
-    this.stored.set(result.id, { result, before, after, snapshot })
-    if (this.stored.size > 10) {
-      const [id, evicted] = this.stored.entries().next().value!
-      this.stored.delete(id)
-      if (evicted.snapshot) await removeScratch(evicted.snapshot.dir)
-    }
-    return result
+    return { result, before, after, snapshots }
   }
 
   private factKey(e: Entry): string { return `${e.sha}|${langOf(e.path)}` }
@@ -435,7 +473,7 @@ export class VizService {
   // ------------------------------------------------------------------ snippets / full contents for the side panel
   private async content(s: Stored, ref: string, path?: string): Promise<string> {
     if (!path) return ''
-    const text = await this.git(s.result.repo, ['cat-file', 'blob', `${ref}:${path}`], true, s.snapshot?.env)
+    const text = await readSnapshot(s.snapshots, (env) => this.git(s.result.repo, ['cat-file', 'blob', `${ref}:${path}`], true, env))
     if (text.includes('\0')) throw new Error('这个文件是二进制，无法显示文本内容')
     return text
   }
@@ -446,7 +484,7 @@ export class VizService {
   }
   private diff(s: Stored, paths: string[], context: number): Promise<string> {
     const { repo, beforeRef, afterRef } = s.result
-    return this.git(repo, ['--literal-pathspecs', 'diff', `-U${context}`, '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--submodule=short', beforeRef, afterRef, '--', ...paths], false, s.snapshot?.env)
+    return readSnapshot(s.snapshots, (env) => this.git(repo, ['--literal-pathspecs', 'diff', `-U${context}`, '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--submodule=short', beforeRef, afterRef, '--', ...paths], false, env))
   }
   /** unified git patch of one file between the two sides (file / module / cluster nodes) */
   async patch(id: string, file: string, oldFile?: string): Promise<string> {

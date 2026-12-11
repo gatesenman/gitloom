@@ -7,6 +7,7 @@ Multi-repo Git desktop client with a built-in AI assistant
 **0.6.14** · A cross-platform multi-repo Git desktop client (Electron + React + TypeScript) with a built-in AI assistant.
 
 - Work with multiple local Git repositories: status, commits, branches, diffs, and common workflows.
+- Review a fixed change snapshot in Change Summary. Mark files as viewed, go to the next unread file, and save findings to revisit after the next edit. Review progress and findings stay on this device and are included in the Markdown review brief.
 - Built-in AI assistant for explaining changes and drafting messages (bring your own model config).
 - Electron + React + TypeScript, developed and packaged with electron-vite.
 

@@ -177,6 +177,7 @@ async function withProgress<T>(call: (reqId: string) => Promise<T>, onProgress?:
 export const viz = {
   analyze: (req: import('@shared/viz').VizRequest, onProgress?: (p: VizProgressEvent) => void, signal?: AbortSignal) =>
     withProgress((reqId) => window.api.vizAnalyze(req, reqId) as Promise<import('@shared/viz').VizResult>, onProgress, signal),
+  resume: (id: string, repo: string) => window.api.vizResume(id, repo),
   ai: (id: string, onProgress?: (p: VizProgressEvent) => void, signal?: AbortSignal) =>
     withProgress((reqId) => window.api.vizAI(id, reqId) as Promise<import('@shared/viz').VizAIResult & { cached?: boolean; attempts?: number }>, onProgress, signal),
   tour: (id: string, question: string, onProgress?: (p: VizProgressEvent) => void, signal?: AbortSignal) =>
@@ -184,7 +185,7 @@ export const viz = {
   aiInfo: (id?: string) => window.api.vizAIInfo(id),
   snippet: (id: string, o: { before?: { file: string; line: number; endLine?: number }; after?: { file: string; line: number; endLine?: number } }) => window.api.vizSnippet(id, o) as Promise<Snip>,
   contents: (id: string, before?: string, after?: string) => window.api.vizContents(id, before, after),
-  patch: (id: string, file: string, oldFile?: string) => window.api.vizPatch(id, file, oldFile),
+  patch: (id: string, file: string, oldFile?: string, complete?: boolean) => window.api.vizPatch(id, file, oldFile, complete),
   save: (name: string, data: string, encoding?: 'utf8' | 'base64') => window.api.vizSave(name, data, encoding)
 }
 

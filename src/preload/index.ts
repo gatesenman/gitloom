@@ -48,6 +48,7 @@ const api = {
   forgeCreatePR: (repo: string, input: unknown) => ipcRenderer.invoke('forge:createPR', repo, input),
   // 变更可视化
   vizAnalyze: (req: unknown, reqId?: string) => ipcRenderer.invoke('viz:analyze', req, reqId),
+  vizResume: (id: string, repo: string) => ipcRenderer.invoke('viz:resume', id, repo) as Promise<import('../shared/viz').VizResult>,
   tasksState: () => ipcRenderer.invoke('tasks:state'),
   tasksTemplates: () => ipcRenderer.invoke('tasks:templates'),
   tasksSave: (t: unknown) => ipcRenderer.invoke('tasks:save', t),
@@ -56,7 +57,7 @@ const api = {
   tasksConnector: (c: unknown) => ipcRenderer.invoke('tasks:connector', c),
   onTasksChanged: (cb: (s: unknown) => void) => { const h = (_: unknown, s: unknown) => cb(s); ipcRenderer.on('tasks:changed', h); return () => { ipcRenderer.removeListener('tasks:changed', h) } },
   vizSnippet: (id: string, o: unknown) => ipcRenderer.invoke('viz:snippet', id, o),
-  vizPatch: (id: string, file: string, oldFile?: string) => ipcRenderer.invoke('viz:patch', id, file, oldFile) as Promise<string>,
+  vizPatch: (id: string, file: string, oldFile?: string, complete?: boolean) => ipcRenderer.invoke('viz:patch', id, file, oldFile, complete) as Promise<string>,
   vizContents: (id: string, before?: string, after?: string) => ipcRenderer.invoke('viz:contents', id, before, after) as Promise<{ original: string; modified: string }>,
   vizAI: (id: string, reqId?: string) => ipcRenderer.invoke('viz:ai', id, reqId),
   vizTour: (id: string, question: string, reqId?: string) => ipcRenderer.invoke('viz:tour', id, question, reqId),

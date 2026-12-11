@@ -1,6 +1,7 @@
 // Two SideModels → every diagram as one merged DiffGraph (+ sequences, state machines, per-function flows, summary).
 import { posix } from 'path'
 import type { ChangedFile, DiffGraph, DiffStatus, FlowEntry, GEdge, GNode, Member, SeqDiagram, StateMachine, SummaryCount, VizSummary } from '../../shared/viz'
+import { traceImpact } from '../../shared/impact'
 import type { SideModel, FnRef, DeclRef } from './model'
 import { buildCfg, diffCfg } from './cfg'
 import { buildSeq, mergeSeq } from './seq'
@@ -295,28 +296,10 @@ function archDiff(modules: DiffGraph, modStatus: Map<string, DiffStatus>, B: Sid
 
 // ---------------------------------------------------------------------------------------------- impact
 function impactDiff(modules: DiffGraph): DiffGraph {
-  const leaf = modules.nodes.filter((n) => !n.group)
-  const seeds = leaf.filter((n) => isChanged(n.status)).map((n) => n.id)
-  const rev = new Map<string, string[]>()
-  for (const e of modules.edges) (rev.get(e.target) ?? rev.set(e.target, []).get(e.target)!).push(e.source)
-  const dist = new Map<string, number>(seeds.map((s) => [s, 0]))
-  let frontier = [...seeds].sort()
-  for (let d = 1; d <= 4 && dist.size < 220; d++) {
-    const next: string[] = []
-    for (const s of frontier) for (const t of (rev.get(s) ?? []).sort()) if (!dist.has(t) && dist.size < 220) { dist.set(t, d); next.push(t) }
-    frontier = next
-  }
-  const fanIn = new Map<string, number>()
-  for (const e of modules.edges) fanIn.set(e.target, (fanIn.get(e.target) ?? 0) + 1)
-  const nodes: GNode[] = leaf.filter((n) => dist.has(n.id)).map((n) => ({ ...n, parent: undefined, id: n.id.replace(/^m:/, 'p:'), dist: dist.get(n.id)!, weight: fanIn.get(n.id) ?? 0,
-    sub: dist.get(n.id) === 0 ? '改动点' : `第 ${dist.get(n.id)} 层依赖方` }))
-  const edges: GEdge[] = []
-  for (const e of modules.edges) {
-    const ds = dist.get(e.source); const dt = dist.get(e.target)
-    if (ds === undefined || dt === undefined || ds < dt) continue
-    edges.push({ ...e, id: `p${edges.length}`, source: e.target.replace(/^m:/, 'p:'), target: e.source.replace(/^m:/, 'p:'), kind: 'depends' })
-  }
-  return { nodes, edges, truncated: dist.size >= 220 ? leaf.length - nodes.length : undefined }
+  const impactId = (id: string) => id.replace(/^m:/, 'p:')
+  const nodes = modules.nodes.filter((n) => !n.group).map((n) => ({ ...n, parent: undefined, id: impactId(n.id) }))
+  const edges = modules.edges.map((e): GEdge => ({ ...e, source: impactId(e.target), target: impactId(e.source), kind: 'depends' }))
+  return traceImpact({ nodes, edges }, nodes.filter((n) => isChanged(n.status)), 4, 220)
 }
 
 // ---------------------------------------------------------------------------------------------- flows

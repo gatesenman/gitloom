@@ -14,7 +14,7 @@ import { GraphDiff, type CompareMode, type ExportApi } from '../components/viz/G
 import { SequenceView } from '../components/viz/SequenceView'
 import { NodePanel, type VizSel } from '../components/viz/NodePanel'
 import { setElkFactory, type LayoutKind } from '../lib/vizLayout'
-import { takeViz, peekSoftViz, type VizHandoff } from '../lib/vizNav'
+import { takeViz, peekSoftViz, softParkViz, type VizHandoff } from '../lib/vizNav'
 import { STATUS_SIGN } from '../lib/vizGraph'
 import { natCmp } from '../lib/codemap'
 import { CodeMapView, type CodeMapApi, type MapDisplay } from '../components/viz/CodeMapView'
@@ -64,7 +64,7 @@ function Legend({ heat, tab }: { heat: boolean; tab: VizViewId }) {
   return (
     <div className="vz-legend" aria-label="图例">
       {heat
-        ? <><span className="lg heat-0">改动点</span><span className="lg heat-1">直接依赖</span><span className="lg heat-2">2 跳</span><span className="lg heat-3">3 跳+</span></>
+        ? <><span className="lg heat-0">改动点</span><span className="lg heat-1">直接引用方</span><span className="lg heat-2">2 跳</span><span className="lg heat-3">3 跳+</span></>
         : <><span className="lg ad">新增</span><span className="lg rm">删除</span><span className="lg md">修改</span><span className="lg mv">移动</span><span className="lg un">未变</span></>}
       {note && <span className="vz-notation" title={note} data-testid="viz-notation">{note}</span>}
     </div>
@@ -126,6 +126,7 @@ export default function VizView() {
     menu(anchorOf(el), [
       { label: '快捷对比', header: true },
       { label: '工作区 ↔ HEAD（未提交的改动）', icon: 'changes', onClick: () => go({ kind: 'working' }) },
+      { label: '暂存区 ↔ HEAD（下一次提交）', icon: 'changes', onClick: () => go({ kind: 'staged' }) },
       { label: '最新提交 ↔ 它的父提交', icon: 'commit', onClick: () => go({ kind: 'commit', sha: 'HEAD' }) },
       { label: '最近 5 个提交（HEAD~5 → HEAD）', icon: 'history', onClick: () => go({ kind: 'range', from: 'HEAD~5', to: 'HEAD' }) },
       ...(tags[0] ? [{ label: `最新标签 ${tags[0]} → HEAD（发版以来）`, icon: 'tag', onClick: () => go({ kind: 'range', from: tags[0], to: 'HEAD' }) }] : []),
@@ -134,28 +135,37 @@ export default function VizView() {
       ...(curBranch?.upstream ? [{ label: `还没推送的提交（${curBranch.upstream} → HEAD）`, icon: 'push', onClick: () => go({ kind: 'range', from: curBranch.upstream!, to: 'HEAD' }) }] : [])
     ])
   }
-  const scopeOf = useCallback((): VizScope => kind === 'working' ? { kind } : kind === 'commit' ? { kind, sha: sha.trim() || 'HEAD' } : kind === 'range' ? { kind, from: from.trim(), to: to.trim() || 'HEAD' } : { kind, base: base.trim(), head: head.trim() || 'HEAD' }, [kind, sha, from, to, base, head])
+  const scopeOf = useCallback((): VizScope => kind === 'working' || kind === 'staged' ? { kind } : kind === 'commit' ? { kind, sha: sha.trim() || 'HEAD' } : kind === 'range' ? { kind, from: from.trim(), to: to.trim() || 'HEAD' } : { kind, base: base.trim(), head: head.trim() || 'HEAD' }, [kind, sha, from, to, base, head])
 
   // ---------------------------------------------------------------- analysis
-  const [result, setResult] = useState<VizResult | null>(null)
+  const [storedResult, setResult] = useState<VizResult | null>(null)
+  const result = storedResult?.repo === active ? storedResult : null
   const [prog, setProg] = useState<VizProgressEvent | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
   const ctl = useRef<AbortController | null>(null)
-  const analyze = useCallback(async (scope: VizScope, f: string) => {
+  const pendingFocus = useRef<{ id: string; nodeId: string } | null>(null)
+  const analyze = useCallback(async (scope: VizScope, f: string, opts: { snapshotId?: string; focusPath?: string; since?: string } = {}) => {
     if (!active) return
+    const { snapshotId, focusPath, since } = opts
     ctl.current?.abort()
     const c = new AbortController(); ctl.current = c
-    setRunning(true); setError(null); setProg({ phase: 'git', done: 0, total: 1, text: '准备…' })
+    setRunning(true); setError(null); setProg({ phase: 'git', done: 0, total: 1, text: snapshotId ? '打开审阅快照…' : '准备…' })
+    if (snapshotId) setResult(null)
     try {
-      const r = await viz.analyze({ repo: active, scope, filter: f || undefined, hops: 2 }, setProg, c.signal)
-      if (ctl.current !== c) return
-      setResult(r); setSel(null); setCenter(null)
+      const r = snapshotId ? await viz.resume(snapshotId, active)
+        : await viz.analyze({ repo: active, scope, filter: f || undefined, since, hops: 2 }, (p) => {
+          if (!c.signal.aborted) setProg(p)
+        }, c.signal)
+      if (ctl.current !== c || c.signal.aborted) return
+      pendingFocus.current = focusPath ? { id: r.id, nodeId: `p:${focusPath}` } : null
+      setResult(r)
+      if (!knowledgeGraphOnly && r.capturedAt && !r.filter) softParkViz({ repo: active, scope: r.scope, snapshotId: r.id })
     } catch (e) {
       if (ctl.current !== c) return
       setError((e as Error).name === 'AbortError' ? '已取消分析' : errMsg(e))
     } finally { if (ctl.current === c) { setRunning(false); setProg(null) } }
-  }, [active])
+  }, [active, knowledgeGraphOnly])
   const cancel = () => { ctl.current?.abort(); ctl.current = null; setRunning(false); setProg(null); setError('已取消分析') }
   const run = () => void analyze(scopeOf(), filter.trim())
   const applyHandoff = useCallback((h: VizHandoff) => {
@@ -165,8 +175,12 @@ export default function VizView() {
     if (s.kind === 'range') { setFrom(s.from); setTo(s.to) }
     if (s.kind === 'refs') { setBase(s.base); setHead(s.head) }
     setFilter(h.filter ?? '')
-    void analyze(s, h.filter ?? '')
-  }, [analyze])
+    if (h.tab && !knowledgeGraphOnly) {
+      setTab(h.tab)
+      if (h.tab === 'tour') setTourSrc('static')
+    }
+    void analyze(s, h.filter ?? '', h)
+  }, [analyze, knowledgeGraphOnly])
   // first open: a parked request from another view, else working tree (or HEAD when clean)
   const booted = useRef<string | null>(null)
   useEffect(() => {
@@ -174,21 +188,23 @@ export default function VizView() {
     booted.current = active
     const tabHint = sessionStorage.getItem('gitloom.tab')
     if (tabHint?.startsWith('viz-')) { const [, v, m] = tabHint.split('-'); if (v) setTab(v as VizViewId); if (m) setMode(m as CompareMode) }
-    const h = takeViz(active) ?? peekSoftViz(active)
+    const h = knowledgeGraphOnly ? null : takeViz(active) ?? peekSoftViz(active)
     if (h) { applyHandoff(h); return }
-    const dirty = status ? status.staged.length + status.unstaged.length > 0 : false
-    if (!dirty) { setKind('commit'); setSha('HEAD'); void analyze({ kind: 'commit', sha: 'HEAD' }, '') } else void analyze({ kind: 'working' }, '')
+    const clean = status?.headSha && !status.staged.length && !status.unstaged.length && !status.conflicted.length
+    if (clean || knowledgeGraphOnly) {
+      setKind('commit'); setSha('HEAD'); void analyze({ kind: 'commit', sha: 'HEAD' }, '')
+    } else { setKind('working'); void analyze({ kind: 'working' }, '') }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active])
   useEffect(() => {
-    const h = (e: Event) => { const d = (e as CustomEvent<VizHandoff>).detail; if (d && d.repo === active) { takeViz(active); applyHandoff(d) } }
+    const h = (e: Event) => { const d = (e as CustomEvent<VizHandoff>).detail; if (!knowledgeGraphOnly && d && d.repo === active) { takeViz(active); applyHandoff(d) } }
     window.addEventListener('gitloom:viz', h)
     return () => window.removeEventListener('gitloom:viz', h)
-  }, [active, applyHandoff])
+  }, [active, applyHandoff, knowledgeGraphOnly])
   useEffect(() => () => ctl.current?.abort(), [])
 
   // ---------------------------------------------------------------- view state
-  const [tab, setTab] = usePersistentState<VizViewId>('gitloom.viz.tab', 'arch')
+  const [tab, setTab] = usePersistentState<VizViewId>('gitloom.viz.tab', 'tour')
   useEffect(() => { if (knowledgeGraphOnly && tab !== 'arch') setTab('arch') }, [knowledgeGraphOnly, tab, setTab])
   const [mode, setMode] = usePersistentState<CompareMode>('gitloom.viz.mode', 'side')
   const [focusPref, setFocusPref] = useState<Partial<Record<VizViewId, boolean>>>({})
@@ -216,7 +232,17 @@ export default function VizView() {
   const [aiTour, setAiTour] = useState<{ running: boolean; text?: string; error?: string; tour?: Tour & { cached?: boolean } }>({ running: false })
   const tourCtl = useRef<AbortController | null>(null)
   const [seen, setSeen] = useState<Set<string>>(new Set())
-  useEffect(() => { setSel(null); setCenter(null); setSearch(''); setListQ(''); setMapQ(''); setExplain(false) }, [tab])
+  useEffect(() => {
+    setSel(null); setCenter(null); setSearch(''); setListQ(''); setMapQ(''); setExplain(false)
+    const target = pendingFocus.current
+    if (!result || tab !== 'impact' || target?.id !== result.id) return
+    pendingFocus.current = null
+    const n = result.impact.nodes.find((item) => item.id === target.nodeId)
+    if (n) {
+      setCenter(n.id)
+      setSel({ type: 'node', n, edges: result.impact.edges.filter((e) => e.source === n.id || e.target === n.id) })
+    }
+  }, [tab, result])
   useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.modal-backdrop')) { setSel(null); setCenter(null) } }; window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h) }, [])
 
   // ---------------------------------------------------------------- AI enrichment
@@ -238,7 +264,9 @@ export default function VizView() {
     const c = new AbortController(); aiCtl.current = c
     setAi((a) => ({ ...a, running: true, error: undefined, text: 'AI 正在读取分析结果…' }))
     try {
-      const r = await viz.ai(result.id, (p) => setAi((a) => ({ ...a, text: p.text })), c.signal)
+      const r = await viz.ai(result.id, (p) => {
+        if (!c.signal.aborted) setAi((a) => ({ ...a, text: p.text }))
+      }, c.signal)
       if (aiCtl.current !== c) return
       setAi((a) => ({ ...a, running: false, result: r, text: undefined }))
       if (!silent) toast('ok', r.cached ? '已使用缓存的 AI 图表' : `AI 图表已生成${r.attempts && r.attempts > 1 ? '（第二次校验通过）' : ''}`)
@@ -249,7 +277,10 @@ export default function VizView() {
     }
   }, [result, toast])
   const cancelAI = () => { aiCtl.current?.abort(); aiCtl.current = null; setAi((a) => ({ ...a, running: false, text: undefined, error: '已停止' })) }
-  useEffect(() => () => aiCtl.current?.abort(), [])
+  useEffect(() => {
+    setAi((a) => ({ ...a, running: false, text: undefined }))
+    return () => { aiCtl.current?.abort(); aiCtl.current = null }
+  }, [result?.id])
   const aiRes = ai.result && result && ai.result.key === result.key ? ai.result : undefined
 
   // ---------------------------------------------------------------- 改动导览
@@ -371,6 +402,7 @@ export default function VizView() {
   }
   const graphTab = tab !== 'sequence'
   const aiOnly = (tab === 'arch' && archSrc === 'ai' && !aiRes?.arch) || (tab === 'flow' && flowSrc === 'biz' && !aiRes?.flows.length)
+  const currentScope = result && JSON.stringify(result.scope) === JSON.stringify(scopeOf()) && (result.filter ?? '') === filter.trim()
 
   if (!active) return null
   return (
@@ -378,7 +410,7 @@ export default function VizView() {
       {/* ---------------- scope picker */}
       <div className="vz-scope">
         <div className="seg" role="tablist" aria-label="对比范围">
-          {([['working', '工作区', '还没提交的全部改动（对比最新提交）'], ['commit', '最新提交', '最近一次提交改了什么'], ['refs', '比较分支', '两个分支之间的全部差异（类似合并请求）'], ['range', '提交范围', '任意两个提交 / 标签之间（进阶）']] as [ScopeKind, string, string][]).map(([k, l, t]) => (
+          {([['working', '工作区', '包含暂存、未暂存及未跟踪文件，和 HEAD 比较'], ['staged', '暂存区', '只比较已暂存的内容与 HEAD'], ['commit', '最新提交', '最近一次提交改了什么'], ['refs', '比较分支', '从共同祖先到对比分支的差异'], ['range', '提交范围', '任意两个提交 / 标签之间']] as [ScopeKind, string, string][]).map(([k, l, t]) => (
             <button key={k} role="tab" aria-selected={kind === k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)} title={t} data-testid={`viz-scope-${k}`}>{l}</button>
           ))}
         </div>
@@ -390,14 +422,17 @@ export default function VizView() {
         <button className="btn btn-sm" onClick={(e) => presetMenu(e.currentTarget)} title="常用对比：发版以来、两个标签之间、当前分支 ↔ main、未推送的提交…" data-testid="viz-presets"><Icon name="compare" size={13} /><span className="lbl-sm">快捷对比</span><Icon name="chevron-down" size={11} /></button>
         <div className="vz-filter"><Icon name="folder" size={13} /><input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="路径 / 模块过滤（可选）" aria-label="路径过滤" data-testid="viz-filter" onKeyDown={(e) => e.key === 'Enter' && run()} /></div>
         {running ? <button className="btn btn-sm" onClick={cancel} data-testid="viz-cancel"><Icon name="stop" size={13} />停止</button>
-          : <button className="btn btn-sm btn-primary" onClick={run} data-testid="viz-run"><Icon name="play" size={13} />分析</button>}
+          : <button className="btn btn-sm btn-primary" onClick={run} data-testid="viz-run"><Icon name={result ? 'fetch' : 'play'} size={13} />{currentScope ? (result.since ? '查看完整改动' : '刷新快照') : '分析'}</button>}
+        {!running && currentScope && result.capturedAt && <button className="btn btn-sm" onClick={() => void analyze(result.scope, result.filter ?? '', { since: result.id })} title="将当前文件与本次审阅的快照比较" data-testid="viz-review-new"><Icon name="compare" size={13} />只看新改动</button>}
       </div>
       {running && prog && <div className="vz-prog" data-testid="viz-progress"><Spinner size={12} /><span>{prog.text}</span>{prog.total > 1 && <div className="vz-bar"><i style={{ width: `${Math.min(100, (prog.done / prog.total) * 100)}%` }} /></div>}</div>}
       {error && !running && <div className="vz-err" data-testid="viz-error"><Icon name="warn" size={14} />{error}<button className="btn btn-sm" onClick={run}>重新分析</button></div>}
       {result && (<>
         {/* ---------------- summary strip */}
         <div className="vz-summary" data-testid="viz-summary">
-          <span className="vz-range" title={`${result.beforeLabel} → ${result.afterLabel}`}><b>{scopeLabel(result.scope)}</b>{result.filter && <em> · {result.filter}</em>}</span>
+          <span className="vz-range" title={`${result.beforeLabel} → ${result.afterLabel}`}><b>{result.since ? `${scopeLabel(result.scope)} · 复审` : scopeLabel(result.scope)}</b>{result.filter && <em> · {result.filter}</em>}</span>
+          {result.since && <time className="muted small nw" dateTime={new Date(result.since.capturedAt).toISOString()} title={result.beforeLabel}>{new Date(result.since.capturedAt).toLocaleTimeString()} →</time>}
+          {result.capturedAt && <time className="muted small nw" dateTime={new Date(result.capturedAt).toISOString()} title={result.afterLabel}>{new Date(result.capturedAt).toLocaleTimeString()} 的快照</time>}
           {SUMMARY.map((s) => <Chip key={s.k} c={result.summary[s.k]} label={s.label} onClick={() => setTab(s.tab)} />)}
           {aiRes?.headline && <span className={`vz-headline risk-${aiRes.risk ?? 'low'}`} title={`AI · ${aiRes.model}`}><Icon name="wand" size={12} />{aiRes.headline}{aiRes.risk && <em>{aiRes.risk === 'high' ? '高风险' : aiRes.risk === 'medium' ? '中风险' : '低风险'}</em>}</span>}
           <div className="flex1" />
@@ -406,6 +441,7 @@ export default function VizView() {
           </span>
         </div>
         {result.warnings.map((w, i) => <div key={i} className="vz-warn"><Icon name="info" size={13} />{w}</div>)}
+        {tab === 'impact' && !!result.impact.truncated && <div className="vz-warn"><Icon name="info" size={13} />影响图已省略 {result.impact.truncated} 个较远的引用方</div>}
         {/* ---------------- tabs */}
         <div className="vz-tabs" role="tablist" aria-label="图表类型">
           {(knowledgeGraphOnly ? VIZ_VIEWS.filter((v) => v.id === 'arch') : VIZ_VIEWS).map((v) => (
@@ -446,7 +482,7 @@ export default function VizView() {
           </div>}
           {graphTab && !aiOnly && <>
             <button className={`btn btn-sm vz-focus${focus ? ' on' : ''}`} aria-pressed={focus} onClick={() => setFocusPref((f) => ({ ...f, [tab]: !focus }))} title="只看改动的节点及其 N 跳以内的邻居" data-testid="viz-focus"><Icon name="focus" size={13} /><span className="lbl">只看变更</span></button>
-            {focus && <select className="input vz-hops" value={hops} onChange={(e) => setHops(Number(e.target.value))} aria-label="邻居跳数" data-testid="viz-hops"><option value={0}>不含邻居</option><option value={1}>+1 跳邻居</option><option value={2}>+2 跳邻居</option><option value={3}>+3 跳邻居</option></select>}
+            {(focus || center) && <select className="input vz-hops" value={hops} onChange={(e) => setHops(Number(e.target.value))} aria-label="邻居跳数" data-testid="viz-hops"><option value={0}>不含邻居</option><option value={1}>+1 跳邻居</option><option value={2}>+2 跳邻居</option><option value={3}>+3 跳邻居</option></select>}
             {center && <button className="vz-centerchip" onClick={() => setCenter(null)} title="退出聚焦">聚焦：{center.replace(/^[a-zA-Z]+:/, '').split(/[#/]/).pop()} <Icon name="x" size={11} /></button>}
             <div className="vz-search"><Icon name="search" size={13} /><input value={search} onChange={(e) => { setSearch(e.target.value); setSearchIdx(0) }} placeholder="搜索节点" aria-label="搜索节点" data-testid="viz-search"
               onKeyDown={(e) => { if (e.key === 'Enter') setSearchIdx((i) => i + (e.shiftKey ? -1 : 1)); if (e.key === 'Escape') setSearch('') }} />{search && info && <em>{info.matches ? `${((searchIdx % info.matches) + info.matches) % info.matches + 1}/${info.matches}` : '0'}</em>}</div>
@@ -512,7 +548,7 @@ export default function VizView() {
             )}
             {explain && graph && graphTab && !aiOnly && tab !== 'map' && <DiagramExplain graph={graph} view={VIZ_VIEWS.find((v) => v.id === tab)?.label ?? tab} scope={scopeLabel(result.scope)} model={ai.model}
               onFocus={(id) => exp.current?.focus?.(id)} onSettings={() => setView('settings')} onClose={() => setExplain(false)} />}
-            {sel && <NodePanel key={sel.type === 'node' ? sel.n.id : sel.path} sel={sel} resultId={result.id} onClose={() => setSel(null)} onPick={pickNode} onFocus={(id) => { setCenter(id); setSel(null) }} />}
+            {sel && <NodePanel key={`${result.id}:${sel.type === 'node' ? sel.n.id : sel.path}`} sel={sel} resultId={result.id} impactFiles={tab === 'impact' ? result.files : undefined} onClose={() => setSel(null)} onPick={pickNode} onFocus={(id) => { setCenter(id); setSel(null) }} />}
           </div>
         </div>
       </>)}

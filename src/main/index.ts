@@ -235,8 +235,8 @@ function registerIpc(): void {
   let vizPool: VizPool | null = null
   let localParse: VizDeps['parseMany'] | null = null
   const vizDeps: VizDeps = {
-    git: async (cwd, args, o) => { const r = await gitSpawn(cwd, args, o?.input, runner.gitPath); if (r.code !== 0 && !o?.allowFail) throw new Error(r.stderr.trim() || `git ${args[0]} 失败`); return { stdout: r.buf.toString('utf8'), ok: r.code === 0 } },
-    gitBuf: async (cwd, args, input) => (await gitSpawn(cwd, args, input, runner.gitPath)).buf,
+    git: async (cwd, args, o) => { const r = await gitSpawn(cwd, args, o?.input, runner.gitPath, o?.env); if (r.code !== 0 && !o?.allowFail) throw new Error(r.stderr.trim() || `git ${args[0]} 失败`); return { stdout: r.buf.toString('utf8'), ok: r.code === 0 } },
+    gitBuf: async (cwd, args, input, env) => (await gitSpawn(cwd, args, input, runner.gitPath, env)).buf,
     parseMany: async (items, onProgress) => {
       if (!localParse && existsSync(workerScript) && !process.env.GITLOOM_VIZ_NO_WORKER) {
         try { vizPool ??= new VizPool(workerScript, vizDir()); return await vizPool.parseMany(items, onProgress) }
@@ -254,8 +254,9 @@ function registerIpc(): void {
     if (signal?.aborted) throw new Error("已取消")
     return viz.analyze(req, (p) => { const now = Date.now(); if (p.phase !== 'parse' || now - last > 120) { last = now; if (!e.sender.isDestroyed()) e.sender.send('viz:progress', { reqId, ...p }) } }, signal)
   }))
+  ipcMain.handle('viz:resume', (_e, id: string, repo: string) => viz.resume(id, repo))
   ipcMain.handle('viz:snippet', (_e, id: string, o: Parameters<VizService['snippet']>[1]) => viz.snippet(id, o))
-  ipcMain.handle('viz:patch', (_e, id: string, file: string, oldFile?: string) => viz.patch(id, file, oldFile))
+  ipcMain.handle('viz:patch', (_e, id: string, file: string, oldFile?: string, complete?: boolean) => viz.patch(id, file, oldFile, complete))
   ipcMain.handle('viz:contents', (_e, id: string, before?: string, after?: string) => viz.contents(id, before, after))
   const vizModel = (): string => { const c = resolveCandidates(store.settings.ai, 'explain')[0]; return c ? `${c.profile.name} · ${c.model || '默认'}` : '' }
   ipcMain.handle('viz:aiInfo', (_e, id?: string) => { const model = vizModel(); return { model, cached: !!(id && model && viz.aiCached(id, model)) } })
@@ -552,4 +553,3 @@ try {
 } catch (e) {
   console.warn('[gatesenman-update] bridge failed', e);
 }
-

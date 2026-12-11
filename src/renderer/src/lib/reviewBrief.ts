@@ -1,6 +1,7 @@
 /** 看懂改动 · 审阅一页纸：从 ChangeSummary 生成可复制/下载的 Markdown */
 
 import type { ChangeSummary } from './changeSummary'
+import type { ReviewNote } from './fileReview'
 
 export type ReviewBriefOpts = {
   repoName?: string
@@ -8,10 +9,24 @@ export type ReviewBriefOpts = {
   /** 可选可视化提示 */
   vizTip?: string
   generatedAt?: number
+  review?: { beforeRef: string; afterRef: string; viewedPaths: string[]; notes: ReviewNote[] }
 }
 
 const STATUS_TXT: Record<string, string> = {
   added: '新增', removed: '删除', modified: '修改', moved: '移动', unchanged: '未变'
+}
+
+function codeSpan(value: string): string {
+  const text = value.replace(/[\r\n]/g, ' ')
+  const marker = (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0)
+  const fence = '`'.repeat(marker + 1)
+  const padding = marker ? ' ' : ''
+  return fence + padding + text + padding + fence
+}
+
+function quoteNote(line: string): string {
+  return '  > ' + line.replace(/[&<>]/g, (char) => char === '&' ? '&amp;' : char === '<' ? '&lt;' : '&gt;')
+    .replace(/([\\`*_{}\[\]()#!|~])/g, '\\$1')
 }
 
 /** 一页纸审阅简报（Markdown） */
@@ -22,8 +37,8 @@ export function buildReviewBrief(sum: ChangeSummary, opts: ReviewBriefOpts = {})
   const lines: string[] = [
     '# 审阅一页纸',
     '',
-    opts.repoName ? `- 仓库：${opts.repoName}` : '',
-    opts.scopeLabel ? `- 范围：${opts.scopeLabel}` : '',
+    ...(opts.repoName ? [`- 仓库：${codeSpan(opts.repoName)}`] : []),
+    ...(opts.scopeLabel ? [`- 范围：${codeSpan(opts.scopeLabel)}`] : []),
     `- 生成时间：${stamp}`,
     '',
     '## 范围与摘要',
@@ -36,7 +51,7 @@ export function buildReviewBrief(sum: ChangeSummary, opts: ReviewBriefOpts = {})
     '',
     '## 风险摘要',
     ''
-  ].filter((x) => x !== '')
+  ]
 
   if (!sum.risks.length) {
     lines.push('没有发现明显风险（静态规则）。', '')
@@ -44,7 +59,7 @@ export function buildReviewBrief(sum: ChangeSummary, opts: ReviewBriefOpts = {})
     for (const r of sum.risks.slice(0, 8)) {
       lines.push(`- **[${r.level}] ${r.title}** — ${r.detail}`)
       if (r.evidence.length) {
-        lines.push(`  - 依据：${r.evidence.slice(0, 4).map((e) => `\`${e.file}${e.line ? ':' + e.line : ''}\``).join('、')}`)
+        lines.push(`  - 依据：${r.evidence.slice(0, 4).map((e) => codeSpan(e.file + (e.line ? ':' + e.line : '')) + (e.side === 'before' ? '（改动前）' : e.side === 'after' ? '（改动后）' : '')).join('、')}`)
       }
     }
     lines.push('')
@@ -62,15 +77,29 @@ export function buildReviewBrief(sum: ChangeSummary, opts: ReviewBriefOpts = {})
   }
 
   lines.push('## 文件列表（按影响面）', '')
-  const topFiles = sum.files.slice(0, 40)
+  const viewed = new Set(opts.review?.viewedPaths)
+  const topFiles = opts.review ? sum.files : sum.files.slice(0, 40)
   for (const f of topFiles) {
     const mark = f.hub ? ' ★热点' : ''
-    lines.push(`- \`${f.path}\` · ${STATUS_TXT[f.status] ?? f.status} · +${f.add}/−${f.del}${f.blast ? ` · 影响 ${f.blast}` : ''}${mark}`)
+    const checkbox = opts.review ? (viewed.has(f.path) ? '[x] ' : '[ ] ') : ''
+    lines.push(`- ${checkbox}${codeSpan(f.path)} · ${STATUS_TXT[f.status] ?? f.status} · +${f.add}/−${f.del}${f.blast ? ` · 影响 ${f.blast}` : ''}${mark}`)
   }
   if (sum.files.length > topFiles.length) lines.push(`- …共 ${sum.files.length} 个文件，此处列出前 ${topFiles.length} 个`)
   lines.push('')
 
   const findings = sum.risks.filter((r) => r.level === '高' || r.level === '中').slice(0, 5)
+  if (opts.review) {
+    const { beforeRef, afterRef, notes } = opts.review
+    lines.push('## 审阅记录', '', `- 已读文件 **${viewed.size} / ${sum.stats.files}**`,
+      `- Git 对象：${codeSpan(beforeRef)} → ${codeSpan(afterRef)}`, '', '### 待修项', '')
+    if (!notes.length) lines.push('暂无待修项。', '')
+    for (const note of notes) {
+      const position = note.line ? `:${note.line}` : ''
+      const side = note.side === 'before' ? '（改动前）' : note.side === 'after' ? '（改动后）' : ''
+      lines.push(`- [ ] ${codeSpan(note.path + position)}${side} · ${codeSpan(note.beforeRef)} → ${codeSpan(note.afterRef)}`, '',
+        ...note.text.split(/\r?\n/).map(quoteNote), '')
+    }
+  }
   lines.push('## 重点发现 / 可视化建议', '')
   if (findings.length) {
     lines.push('建议优先看：')

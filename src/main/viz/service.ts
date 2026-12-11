@@ -152,15 +152,19 @@ export class VizService {
   }
 
   private async changedFiles(repo: string, before: string, after: string, env?: NodeJS.ProcessEnv): Promise<ChangedFile[]> {
-    const names = this.git(repo, ['diff', '--name-status', '-M', '-z', before, after, '--'], false, env)
-    const numstat = this.git(repo, ['diff', '--numstat', '--no-textconv', '-M', '-z', before, after, '--'], false, env)
-    const [out, num] = await Promise.all([names, numstat])
+    const entries = this.git(repo, ['diff', '--raw', '--no-abbrev', '--ignore-submodules=none', '-M', '-z', before, after, '--'], false, env)
+    const numstat = this.git(repo, ['diff', '--numstat', '--no-textconv', '--ignore-submodules=none', '-M', '-z', before, after, '--'], false, env)
+    const [out, num] = await Promise.all([entries, numstat])
     const parts = out.split('\0').filter(Boolean)
     const files: ChangedFile[] = []
     for (let i = 0; i < parts.length;) {
-      const st = parts[i++]
-      if (st.startsWith('R') || st.startsWith('C')) { const oldPath = parts[i++]; const path = parts[i++]; files.push({ path, oldPath, status: st.startsWith('R') ? 'R' : 'A' }) }
-      else { const path = parts[i++]; files.push({ path, status: (st[0] === 'A' ? 'A' : st[0] === 'D' ? 'D' : 'M') }) }
+      const [beforeMode, afterMode, beforeObject, afterObject, change] = parts[i++].slice(1).split(' ')
+      const kind = change[0]
+      const oldPath = kind === 'R' || kind === 'C' ? parts[i++] : undefined
+      const path = parts[i++]
+      const status = kind === 'R' || kind === 'D' ? kind : kind === 'A' || kind === 'C' ? 'A' : 'M'
+      const revision = createHash('sha256').update(JSON.stringify([path, oldPath, beforeMode, afterMode, beforeObject, afterObject, kind])).digest('hex')
+      files.push({ path, oldPath, status, revision })
     }
     const stats = new Map<string, [number, number]>()
     const records = num.split('\0')
@@ -484,13 +488,16 @@ export class VizService {
   }
   private diff(s: Stored, paths: string[], context: number): Promise<string> {
     const { repo, beforeRef, afterRef } = s.result
-    return readSnapshot(s.snapshots, (env) => this.git(repo, ['--literal-pathspecs', 'diff', `-U${context}`, '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--submodule=short', beforeRef, afterRef, '--', ...paths], false, env))
+    return readSnapshot(s.snapshots, (env) => this.git(repo, ['--literal-pathspecs', 'diff', `-U${context}`, '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none', '--submodule=short', beforeRef, afterRef, '--', ...paths], false, env))
   }
   /** unified git patch of one file between the two sides (file / module / cluster nodes) */
-  async patch(id: string, file: string, oldFile?: string): Promise<string> {
+  async patch(id: string, file: string, oldFile?: string, complete = false): Promise<string> {
     const s = this.requireResult(id)
     const paths = oldFile && oldFile !== file ? [oldFile, file] : [file]
-    return (await this.diff(s, paths, 3)).slice(0, 200_000)
+    const patch = await this.diff(s, paths, 3)
+    if (!complete) return patch.slice(0, 200_000)
+    if (patch.length > 5_000_000) throw new Error('单文件差异超过预览上限，请用 Git 查看完整差异。')
+    return patch
   }
   /** unified diff lines of one file restricted to the line ranges of a node (or a plain excerpt if unchanged) */
   async snippet(id: string, o: { before?: { file: string; line: number; endLine?: number }; after?: { file: string; line: number; endLine?: number } }): Promise<{ lines: { t: ' ' | '+' | '-' | '@'; text: string; b?: number; a?: number }[]; changed: boolean }> {

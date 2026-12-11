@@ -14,6 +14,8 @@ export function parsePatch(patch: string): PatchLine[] {
       bLeft = Number(hunk[2] ?? 1)
       aLeft = Number(hunk[4] ?? 1)
       lines.push({ t: '@', text })
+    } else if (text === '\\ No newline at end of file') {
+      lines.push({ t: '@', text: '文件末尾没有换行符' })
     } else if (text.startsWith('+') && aLeft > 0) {
       lines.push({ t: '+', text: text.slice(1), a: a++ })
       aLeft--

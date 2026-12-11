@@ -185,7 +185,7 @@ export const viz = {
   aiInfo: (id?: string) => window.api.vizAIInfo(id),
   snippet: (id: string, o: { before?: { file: string; line: number; endLine?: number }; after?: { file: string; line: number; endLine?: number } }) => window.api.vizSnippet(id, o) as Promise<Snip>,
   contents: (id: string, before?: string, after?: string) => window.api.vizContents(id, before, after),
-  patch: (id: string, file: string, oldFile?: string) => window.api.vizPatch(id, file, oldFile),
+  patch: (id: string, file: string, oldFile?: string, complete?: boolean) => window.api.vizPatch(id, file, oldFile, complete),
   save: (name: string, data: string, encoding?: 'utf8' | 'base64') => window.api.vizSave(name, data, encoding)
 }
 

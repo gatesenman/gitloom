@@ -114,7 +114,7 @@ describe('probe + merge', () => {
   })
   test('classify: nested repo inside a nested repo gets the closest parent', () => {
     const c = classifyRepos('/r', [{ path: '/r', git: 'dir' }, { path: '/r/a', git: 'dir' }, { path: '/r/a/b/c', git: 'dir' }])
-    expect(c.find((x) => x.rel === 'a/b/c')!.parent).toBe('/r/a')
+    expect(c.find((x) => x.rel === 'a/b/c')!.parent).toBe(path.resolve('/r/a'))
   })
 })
 

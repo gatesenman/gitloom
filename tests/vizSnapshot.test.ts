@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { localDeps } from '../src/main/viz/local'
 import { VizService } from '../src/main/viz/service'
 import { parsePatch } from '../src/renderer/src/lib/patchLines'
+import { fileReviewKey, isViewed, resolveReviewNote, saveReviewNote, setViewed } from '../src/renderer/src/lib/fileReview'
 import { sideOf } from '../src/renderer/src/lib/vizGraph'
 import { traceImpact } from '../src/shared/impact'
 import type { DiffGraph, GNode } from '../src/shared/viz'
@@ -97,6 +98,55 @@ describe('review snapshots', () => {
     expect(sh(repo, 'ls-files', '--unmerged')).toBe(before)
   }, 20_000)
 
+  it('keeps viewed marks for identical file changes and retains notes from older versions', async () => {
+    const viz = newService()
+    const repo = repoFixture()
+    const scope = { kind: 'working' } as const
+    const analyze = () => viz.analyze({ repo, scope })
+    write(repo, 'first.txt', 'original\n')
+    write(repo, 'second.txt', 'original\n')
+    commitAll(repo, 'original')
+    write(repo, 'first.txt', 'reviewed\n')
+    write(repo, 'second.txt', 'reviewed\n')
+    const baseline = await analyze()
+    const [first, second] = baseline.files
+    expect(first.revision).toMatch(/^[0-9a-f]{64}$/)
+    const initial = { viewed: {}, notes: [] }
+    const review = setViewed(setViewed(initial, first.revision!, true), second.revision!, true)
+    const noted = saveReviewNote(review, {
+      revision: second.revision!, path: second.path, beforeRef: baseline.beforeRef, afterRef: baseline.afterRef,
+      line: 1, side: 'after', text: 'Confirm error handling.'
+    })
+
+    write(repo, 'second.txt', 'changed again\n')
+    const delta = await viz.analyze({ repo, scope, since: baseline.id })
+    const refreshed = await analyze()
+    expect(delta.files.map((f) => f.path)).toEqual(['second.txt'])
+    expect(isViewed(noted, delta.files[0])).toBe(false)
+    expect(refreshed.files.map((f) => isViewed(noted, f))).toEqual([true, false])
+    expect(noted.notes[0]).toMatchObject({ afterRef: baseline.afterRef, line: 1 })
+    expect(resolveReviewNote(noted, second.revision!).notes).toEqual([])
+    expect(fileReviewKey(repo, scope)).not.toBe(fileReviewKey(repo, { kind: 'staged' }))
+    expect(fileReviewKey(repo, scope)).not.toBe(fileReviewKey('another-repo', scope))
+  }, 20_000)
+
+  it('distinguishes mode changes and makes the end of a long review patch available', async () => {
+    const viz = newService()
+    const repo = repoFixture()
+    const scope = { kind: 'staged' } as const
+    write(repo, 'script.txt', 'original\n')
+    commitAll(repo, 'original')
+    write(repo, 'script.txt', 'x'.repeat(400).concat('\n').repeat(660) + 'last changed line\n')
+    sh(repo, 'add', 'script.txt')
+    const beforeMode = await viz.analyze({ repo, scope })
+    expect(await viz.patch(beforeMode.id, 'script.txt')).not.toContain('+last changed line')
+    const diff = await viz.patch(beforeMode.id, 'script.txt', undefined, true)
+    expect(parsePatch(diff).at(-1)).toMatchObject({ a: 661, text: 'last changed line' })
+    sh(repo, 'update-index', '--chmod=+x', 'script.txt')
+    const afterMode = await viz.analyze({ repo, scope })
+    expect(afterMode.files[0].revision).not.toBe(beforeMode.files[0].revision)
+  }, 20_000)
+
   it('shows only edits since the last working snapshot and retains both versions through cache eviction', async () => {
     const viz = newService()
     const repo = repoFixture()
@@ -177,6 +227,7 @@ it('numbers lines that resemble diff headers on the correct side', () => {
   expect(rows).toEqual([
     { t: '@', text: '@@ -3 +3 @@' },
     { t: '-', b: 3, text: '-- old text' },
-    { t: '+', a: 3, text: '++ new text' }
+    { t: '+', a: 3, text: '++ new text' },
+    { t: '@', text: '文件末尾没有换行符' }
   ])
 })

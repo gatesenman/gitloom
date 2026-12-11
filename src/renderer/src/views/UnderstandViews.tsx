@@ -1,7 +1,7 @@
 // 0.6.1 看懂改动 (summary-first flow: 全局摘要 → 影响模块 → 逐文件) and 当前架构 (C4 单侧: 系统上下文 → 容器 → 组件).
 // Everything shown is computed statically from the viz analysis; AI explanation is optional. Every claim links to code.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { VizResult, VizScope, VizViewId, VizAIResult } from '@shared/viz'
+import type { ChangedFile, VizResult, VizScope, VizViewId, VizAIResult } from '@shared/viz'
 import type { BranchInfo } from '@shared/types'
 import { viz, git, errMsg } from '../api'
 import { clusterChangedFiles, filterFilesByCluster, CLUSTER_KIND_LABEL, type FileCluster } from '../lib/fileClusters'
@@ -12,6 +12,8 @@ import { parkViz, peekSoftViz, softParkViz } from '../lib/vizNav'
 import { buildSummary, buildC4, type Evidence, type Confidence, type ChangeSummary } from '../lib/changeSummary'
 import { buildReviewBrief, downloadTextFile, reviewBriefFilename } from '../lib/reviewBrief'
 import { parsePatch, type PatchLine } from '../lib/patchLines'
+import { fileReviewKey, isViewed, readFileReview, resolveReviewNote, saveReviewNote, setViewed, type FileReview } from '../lib/fileReview'
+import { ReviewNoteEditor, ReviewNotes } from '../components/ReviewNotes'
 
 const CONF: Record<Confidence, { label: string; tip: string }> = {
   high: { label: '高', tip: '置信度高：有源码依赖或统计数据直接佐证' },
@@ -29,23 +31,52 @@ export function Loading({ text }: { text: string }) {
   return <div className="us-loading" data-testid="us-loading" aria-live="polite"><Spinner /><span>{text}</span><div className="us-skel"><i /><i /><i /></div></div>
 }
 
-type Preview = { title: string; text?: string; lines?: PatchLine[]; anchor?: { side: 'a' | 'b'; line: number }; loading?: boolean; error?: string }
+type Preview = {
+  title: string
+  file?: ChangedFile
+  text?: string
+  lines?: PatchLine[]
+  anchor?: { side: 'a' | 'b'; line: number }
+  fullDiff?: boolean
+  loading?: boolean
+  error?: string
+}
 
-function PreviewPane({ p, onClose }: { p: Preview; onClose: () => void }) {
+const DIFF_PAGE_SIZE = 300
+
+function PreviewLines({ lines, anchor }: { lines: PatchLine[]; anchor?: Preview['anchor'] }) {
+  const index = anchor ? lines.findIndex((l) => l[anchor.side] === anchor.line) : -1
+  const [page, setPage] = useState(() => Math.max(0, Math.floor(index / DIFF_PAGE_SIZE)))
+  const code = useRef<HTMLDivElement>(null)
   const target = useRef<HTMLDivElement>(null)
-  useEffect(() => { target.current?.scrollIntoView({ block: 'center', inline: 'nearest' }) }, [p])
+  const pages = Math.ceil(lines.length / DIFF_PAGE_SIZE)
+  useEffect(() => {
+    if (code.current) code.current.scrollTop = 0
+    target.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }, [page])
+  const start = page * DIFF_PAGE_SIZE
+  return <>
+    <div className="us-code-legend"><span>原行</span><span>新行</span></div>
+    <div className="us-code" ref={code}>{lines.slice(start, start + DIFF_PAGE_SIZE).map((l, i) => {
+      const focused = start + i === index
+      return <div key={start + i} ref={focused ? target : undefined} className={`ln ln-${l.t}${focused ? ' ln-target' : ''}`}><span className="no">{l.b ?? ''}</span><span className="no">{l.a ?? ''}</span><span className="sign">{l.t === '@' ? '' : l.t}</span>{l.text}</div>
+    })}</div>
+    {pages > 1 && <nav className="us-diff-pages" aria-label="差异分页">
+      <button className="btn btn-sm btn-ghost" disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
+      <span className="small muted" aria-live="polite">{page + 1} / {pages}</span>
+      <button className="btn btn-sm btn-ghost" disabled={page === pages - 1} onClick={() => setPage(page + 1)}>下一页</button>
+    </nav>}
+  </>
+}
+
+function PreviewPane({ p, onClose, actions }: { p: Preview; onClose: () => void; actions?: React.ReactNode }) {
   return (
     <div className="us-preview" data-testid="us-preview">
       <div className="us-preview-h"><Icon name="file" size={13} /><b title={p.title}>{p.title}</b><div className="flex1" /><button className="btn btn-sm btn-ghost" onClick={onClose} aria-label="关闭预览">✕</button></div>
       {p.loading ? <div className="us-pad"><Spinner /> 读取代码…</div> : p.error ? <div className="us-pad err">{p.error}</div>
-        : p.lines?.length ? <>
-          <div className="us-code-legend"><span>原行</span><span>新行</span></div>
-          <div className="us-code">{p.lines.map((l, i) => {
-            const focused = p.anchor && l[p.anchor.side] === p.anchor.line
-            return <div key={i} ref={focused ? target : undefined} className={`ln ln-${l.t}${focused ? ' ln-target' : ''}`}><span className="no">{l.b ?? ''}</span><span className="no">{l.a ?? ''}</span><span className="sign">{l.t === '@' ? '' : l.t}</span>{l.text}</div>
-          })}</div>
-        </>
+        : p.lines?.length ? <PreviewLines lines={p.lines} anchor={p.anchor} />
         : <pre className="us-code us-pad">{p.text || '（没有差异内容）'}</pre>}
+      {actions && <div className="us-review-actions">{actions}</div>}
     </div>
   )
 }
@@ -82,13 +113,34 @@ export function useAnalysis(repo: string | null, scope: VizScope | null, initial
   return { res: current, busy, err, prog, run, clearError: () => setErr(null) }
 }
 
-type ScopeK = 'working' | 'staged' | 'commit' | 'refs'
+type ScopeK = VizScope['kind']
+
+function CommitScopeForm({ scope, onApply }: {
+  scope: Extract<VizScope, { kind: 'commit' | 'range' }>
+  onApply: (scope: Extract<VizScope, { kind: 'commit' | 'range' }>) => void
+}) {
+  const [from, setFrom] = useState(scope.kind === 'range' ? scope.from : '')
+  const [to, setTo] = useState(scope.kind === 'range' ? scope.to : scope.sha)
+  return <form className="us-commit-scope" onSubmit={(e) => {
+    e.preventDefault()
+    onApply(scope.kind === 'range' ? { kind: 'range', from: from.trim(), to: to.trim() || 'HEAD' }
+      : { kind: 'commit', sha: to.trim() || 'HEAD' })
+  }}>
+    {scope.kind === 'range' && <input value={from} onChange={(e) => setFrom(e.target.value)} placeholder="起始提交或标签" aria-label="起始提交或标签" />}
+    <input value={to} onChange={(e) => setTo(e.target.value)} placeholder="HEAD" aria-label={scope.kind === 'range' ? '结束提交或标签' : '提交或标签'} />
+    <button type="submit" className="btn btn-sm" disabled={scope.kind === 'range' && !from.trim()}>应用</button>
+  </form>
+}
 
 export function SummaryView() {
   const { active, setView } = useApp()
   const toast = useToast()
   const [k, setK] = usePersistentState<ScopeK>('gitloom.summary.scope', 'working')
   const [previous] = useState(() => active ? peekSoftViz(active) : null)
+  const [commitScope, setCommitScope] = useState<Extract<VizScope, { kind: 'commit' }>>(() =>
+    previous?.scope.kind === 'commit' ? previous.scope : { kind: 'commit', sha: 'HEAD' })
+  const [rangeScope, setRangeScope] = useState<Extract<VizScope, { kind: 'range' }>>(() =>
+    previous?.scope.kind === 'range' ? previous.scope : { kind: 'range', from: '', to: 'HEAD' })
   const [base, setBase] = useState(() => previous?.scope.kind === 'refs' ? previous.scope.base : '')
   const [head, setHead] = useState(() => previous?.scope.kind === 'refs' ? previous.scope.head : '')
   const [branches, setBranches] = useState<BranchInfo[]>([])
@@ -100,17 +152,43 @@ export function SummaryView() {
       setBranches(b)
       const cur = b.find((x) => x.current)?.name ?? ''
       const main = b.find((x) => !x.remote && (x.name === 'main' || x.name === 'master'))?.name ?? ''
-      setHead((h) => h || cur); setBase((v) => v || (main && main !== cur ? main : b.find((x) => !x.remote && x.name !== cur)?.name ?? ''))
+      setHead((h) => b.some((x) => x.name === h) ? h : cur)
+      setBase((v) => b.some((x) => x.name === v) ? v : (main && main !== cur ? main : b.find((x) => !x.remote && x.name !== cur)?.name ?? ''))
     }).catch(() => { if (alive) setBranches([]) })
     return () => { alive = false }
   }, [active])
-  const scope: VizScope | null = useMemo(() => k === 'working' || k === 'staged' ? { kind: k } : k === 'commit' ? { kind: 'commit', sha: 'HEAD' } : base && head && base !== head ? { kind: 'refs', base, head } : null, [k, base, head])
+  const scope: VizScope | null = useMemo(() => {
+    if (k === 'working' || k === 'staged') return { kind: k }
+    if (k === 'commit') return commitScope
+    if (k === 'range') return rangeScope.from ? rangeScope : null
+    return base && head && base !== head ? { kind: 'refs', base, head } : null
+  }, [k, base, head, commitScope, rangeScope])
   const initialSnapshot = previous && previous.repo === active && !previous.filter && JSON.stringify(previous.scope) === JSON.stringify(scope) ? previous.snapshotId : undefined
   const { res, busy, err, prog, run, clearError } = useAnalysis(active, scope, initialSnapshot)
+  const reviewKey = active && scope ? fileReviewKey(active, scope) : null
+  const [reviewVersion, refreshReview] = useState(0)
+  const review = useMemo(() => readFileReview(reviewKey), [reviewKey, reviewVersion])
+  const updateReview = (update: (current: FileReview) => FileReview) => {
+    if (!reviewKey) return false
+    try {
+      const next = update(readFileReview(reviewKey))
+      localStorage.setItem(reviewKey, JSON.stringify(next))
+      refreshReview((v) => v + 1)
+      return true
+    } catch {
+      toast('err', '无法保存本地审阅记录')
+      return false
+    }
+  }
   useEffect(() => {
     if (active && scope && res) softParkViz({ repo: active, scope, snapshotId: res.id })
   }, [active, res, scope])
   const sum: ChangeSummary | null = useMemo(() => (res ? buildSummary(res) : null), [res])
+  const fileByPath = useMemo(() => new Map(res?.files.map((f) => [f.path, f])), [res])
+  const fileByRevision = useMemo(() => new Map(res?.files.map((f) => [f.revision, f])), [res])
+  const viewedPaths = res?.files.filter((f) => isViewed(review, f)).map((f) => f.path) ?? []
+  const [onlyUnread, setOnlyUnread] = useState(false)
+  const [fileSearch, setFileSearch] = useState('')
   const [pv, setPv] = useState<Preview | null>(null)
   const previewRequest = useRef(0)
   const aiRequest = useRef<AbortController | null>(null)
@@ -129,28 +207,27 @@ export function SummaryView() {
     if (!res) return
     const request = ++previewRequest.current
     const show = (p: Preview) => { if (previewRequest.current === request) setPv(p) }
-    const f = res.files.find((x) => x.path === e.file || (e.side === 'before' && x.oldPath === e.file))
+    const f = (e.side === 'before' && res.files.find((x) => x.oldPath === e.file)) || fileByPath.get(e.file)
     const side = e.side ?? (f?.status === 'D' ? 'before' : 'after')
     const anchor = e.line ? { side: side === 'before' ? 'b' as const : 'a' as const, line: e.line } : undefined
-    const title = e.line ? `${e.file}:${e.line}（${side === 'before' ? '改动前' : '改动后'}）` : e.file
-    show({ title, loading: true })
+    const title = e.line ? `${e.file}:${e.line}（${side === 'before' ? '改动前' : '改动后'}）`
+      : f?.oldPath ? `${f.oldPath} → ${f.path}` : e.file
+    show({ title, file: f, loading: true })
     try {
       if (f) {
-        const text = await viz.patch(res.id, f.path, f.oldPath)
+        const text = await viz.patch(res.id, f.path, f.oldPath, true)
         const lines = parsePatch(text)
-        const lineIndex = anchor ? lines.findIndex((l) => l[anchor.side] === anchor.line) : -1
-        if (!anchor || lineIndex >= 0) {
-          const start = Math.max(0, lineIndex - 280)
-          show({ title, lines: lines.length ? lines.slice(start, start + 600) : undefined, text, anchor })
+        if (!anchor || lines.some((l) => l[anchor.side] === anchor.line)) {
+          show({ title, file: f, lines, text: lines.length ? undefined : text, anchor, fullDiff: true })
           return
         }
       }
       const line = e.line ?? 1
       const file = side === 'before' ? f?.oldPath ?? e.file : f?.path ?? e.file
       const s = await viz.snippet(res.id, { [side]: { file, line: Math.max(1, line - 4), endLine: line + 16 } })
-      show({ title, anchor, lines: s.lines.map((l) => ({ ...l, t: ' ' })) })
-    } catch (x) { show({ title, error: errMsg(x) }) }
-  }, [res])
+      show({ title, file: f, anchor, lines: s.lines.map((l) => ({ ...l, t: ' ' })) })
+    } catch (x) { show({ title, file: f, error: errMsg(x) }) }
+  }, [res, fileByPath])
   const deep = (tab: VizViewId, focusPath?: string) => {
     if (!res) return
     parkViz({ repo: res.repo, scope: res.scope, snapshotId: res.id, tab, focusPath })
@@ -161,7 +238,11 @@ export function SummaryView() {
     if (!sum || !active) return
     if (!res) return
     const scopeLabel = `${res.beforeLabel} → ${res.afterLabel}`
-    const md = buildReviewBrief(sum, { repoName: active.split(/[\\/]/).pop(), scopeLabel })
+    const md = buildReviewBrief(sum, {
+      repoName: active.split(/[\\/]/).pop(),
+      scopeLabel,
+      review: { beforeRef: res.beforeRef, afterRef: res.afterRef, viewedPaths, notes: review.notes }
+    })
     if (mode === 'copy') {
       try { await navigator.clipboard.writeText(md); toast('ok', '已复制审阅一页纸') }
       catch { toast('err', '复制失败') }
@@ -206,15 +287,27 @@ export function SummaryView() {
     return () => { cancelled = true }
   }, [res, sum])
   const clusteredFiles = filterFilesByCluster(files, clusters, clusterSel)
+  const query = fileSearch.trim().toLowerCase()
+  const matchingFiles = clusteredFiles.filter((f) => [f.path, f.oldPath].some((path) => path?.toLowerCase().includes(query)))
+  const shownFiles = onlyUnread ? matchingFiles.filter((f) => !isViewed(review, fileByPath.get(f.path))) : matchingFiles
+  const currentIndex = matchingFiles.findIndex((f) => f.path === pv?.file?.path)
+  const rotated = [...matchingFiles.slice(currentIndex + 1), ...matchingFiles.slice(0, Math.max(0, currentIndex))]
+  const nextFile = rotated.find((f) => !isViewed(review, fileByPath.get(f.path)))
+  const openNext = nextFile ? () => void openFile({ file: nextFile.path }) : undefined
+  const noteFor = pv?.file?.revision ? review.notes.find((n) => n.revision === pv.file?.revision) : undefined
   const canUseSummary = !!sum && !busy && !err
+  const draftFile = pv?.file
+  const revision = draftFile?.revision
 
   return (
     <div className="us-root" data-testid="summary-view">
       <div className="us-bar">
         <div className="seg" role="tablist" title="选择要看懂的改动范围">
-          {([['working', '工作区改动', '包含暂存、未暂存及未跟踪文件，和 HEAD 比较'], ['staged', '暂存区', '只比较已暂存的内容与 HEAD'], ['commit', '最新提交', '最近一次提交改了什么'], ['refs', '比较分支', '从共同祖先到对比分支的差异']] as const).map(([id, l, t]) =>
+          {([['working', '工作区改动', '包含暂存、未暂存及未跟踪文件，和 HEAD 比较'], ['staged', '暂存区', '只比较已暂存的内容与 HEAD'], ['commit', '单次提交', '查看指定提交相对于其第一父提交的改动'], ['range', '提交范围', '查看两个提交或标签之间的差异'], ['refs', '比较分支', '从共同祖先到对比分支的差异']] as const).map(([id, l, t]) =>
             <button key={id} role="tab" aria-selected={k === id} className={k === id ? 'on' : ''} onClick={() => setK(id)} title={t} data-testid={`us-scope-${id}`}>{l}</button>)}
         </div>
+        {k === 'commit' && <CommitScopeForm key="commit" scope={commitScope} onApply={(s) => { if (s.kind === 'commit') setCommitScope(s) }} />}
+        {k === 'range' && <CommitScopeForm key="range" scope={rangeScope} onApply={(s) => { if (s.kind === 'range') setRangeScope(s) }} />}
         {k === 'refs' && <>
           <select value={base} onChange={(e) => setBase(e.target.value)} title="基准分支（改动之前）" data-testid="us-base">{branches.map((b) => <option key={b.fullRef} value={b.name}>{b.name}</option>)}</select>
           <span className="muted">→</span>
@@ -225,21 +318,33 @@ export function SummaryView() {
         <div className="flex1" />
         <div className="us-deep" role="group" aria-label="打开可视化与导出">
         <button className="btn btn-sm btn-primary" onClick={openViz} disabled={!canUseSummary || !sum?.stats.files} title="沿用当前审阅快照" data-testid="us-open-viz"><Icon name="tour" size={13} /><span className="lbl">{res?.tour?.groups.length ? '按路线读代码' : '在地图中看改动'}</span></button>
-        <button className="btn btn-sm" onClick={() => void exportBrief('download')} disabled={!canUseSummary} title="导出 Markdown 审阅一页纸（范围、风险、文件列表）" data-testid="us-export-brief"><Icon name="file" size={13} /><span className="lbl">导出审阅一页纸</span></button>
+        <button className="btn btn-sm" onClick={() => void exportBrief('download')} disabled={!canUseSummary} title="导出范围、风险、审阅进度和待修项（Markdown）" data-testid="us-export-brief"><Icon name="file" size={13} /><span className="lbl">导出审阅一页纸</span></button>
         <button className="btn btn-sm btn-ghost" onClick={() => void exportBrief('copy')} disabled={!canUseSummary} title="复制审阅一页纸到剪贴板" data-testid="us-copy-brief">复制一页纸</button>
         </div>
       </div>
+      {!!review.notes.length && <ReviewNotes notes={review.notes}
+        open={(n) => {
+          const file = canUseSummary ? fileByRevision.get(n.revision) : undefined
+          if (!file) return
+          const path = n.side === 'before' ? file.oldPath ?? file.path : file.path
+          return () => void openFile({ file: path, line: n.line, side: n.side })
+        }}
+        resolve={(n) => updateReview((current) => resolveReviewNote(current, n.revision))} />}
       {!active ? <Empty icon="repo" title="还没有选择仓库" text="在左侧选择一个仓库，这里会用三步讲清楚它改了什么。" />
-        : !scope ? <Empty icon="branch" title="选两个不同的分支" text="「比较分支」需要基准和对比两个不同的分支，例如 main → 你的功能分支。" />
+        : !scope ? (k === 'range'
+          ? <Empty icon="compare" title="指定提交范围" text="输入起始提交或标签。结束提交默认为 HEAD。" />
+          : <Empty icon="branch" title="选两个不同的分支" text="选择基准分支和要审阅的分支。" />)
         : busy ? <Loading text={`正在分析改动… ${prog}`} />
         : err ? <Empty icon="warn" tone="err" title="分析失败" text={err} action={res ? { label: '返回上次快照', onClick: clearError } : { label: '重试', onClick: () => void run() }} />
         : res?.since && !sum?.stats.files ? <Empty icon="ok" title="自上次快照起没有新改动" text={`${res.beforeLabel} → ${res.afterLabel}`} />
-        : sum && sum.stats.files === 0 ? <Empty icon="ok" title={k === 'working' ? '工作区很干净' : k === 'staged' ? '暂存区没有改动' : '这里没有改动'} text={k === 'working' ? '可以查看最新提交。' : k === 'staged' ? '切换到工作区查看未暂存的内容。' : '两侧内容相同。'} action={k === 'working' ? { label: '看最新提交', onClick: () => setK('commit') } : { label: '看工作区改动', onClick: () => setK('working') }} />
+        : sum && sum.stats.files === 0 ? <Empty icon="ok" title={k === 'working' ? '工作区很干净' : k === 'staged' ? '暂存区没有改动' : '这里没有改动'} text={k === 'working' ? undefined : k === 'staged' ? '切换到工作区查看未暂存的内容。' : '两侧内容相同。'} action={k === 'working'
+          ? { label: '看最新提交', onClick: () => { setCommitScope({ kind: 'commit', sha: 'HEAD' }); setK('commit') } }
+          : { label: '看工作区改动', onClick: () => setK('working') }} />
         : sum && res && (
           <div className="us-body">
             <div className="us-main">
               <section className="us-card" data-testid="us-global">
-                <h3 title="整体统计，全部由静态分析得出">{res.since ? '自上次快照起的改动' : '① 全局摘要'}</h3>
+                <h3 title="整体统计，全部由静态分析得出">{res.since ? '自上次快照起的改动' : '全局摘要'}</h3>
                 <div className="muted small" title={res.capturedAt ? new Date(res.capturedAt).toLocaleString() : undefined}>{res.beforeLabel} → {res.afterLabel}</div>
                 <p className="us-headline" data-testid="us-headline">{sum.headline.text} <ConfBadge c={sum.headline.confidence} /></p>
                 <div className="us-stats">
@@ -267,7 +372,7 @@ export function SummaryView() {
                 </div>
               </section>
               <section className="us-card" data-testid="us-modules">
-                <h3 title="按架构组件归类的改动；点击只看该模块的文件">② 影响模块 <span className="muted small">{sum.modules.length} 个</span></h3>
+                <h3 title="按架构组件归类的改动；点击只看该模块的文件">影响模块 <span className="muted small">{sum.modules.length} 个</span></h3>
                 <div className="us-mods">
                   {sum.modules.map((m) => <button key={m.id} className={`us-mod st-${m.status}${modSel === m.id ? ' on' : ''}`} onClick={() => setModSel(modSel === m.id ? null : m.id)} title={`${m.layer} / ${m.name}：${STATUS_TXT[m.status]}，改了 ${m.changed} 个文件${m.blast ? `，最大影响面 ${m.blast}` : ''}。点击筛选下方文件`} data-testid="us-mod">
                     <span className="layer">{m.layer}</span><b>{m.name}</b><span className="muted small">{STATUS_TXT[m.status]} · {m.changed} 文件{m.blast ? ` · 影响 ${m.blast}` : ''}</span></button>)}
@@ -275,7 +380,14 @@ export function SummaryView() {
                 </div>
               </section>
               <section className="us-card" data-testid="us-files">
-                <h3 title="按影响面从大到小排列；点击查看改动内容">③ 逐文件 <span className="muted small">{clusteredFiles.length} 个{modSel && <> · <button className="link" onClick={() => setModSel(null)}>显示全部</button></>}{clusterSel && <> · <button className="link" onClick={() => setClusterSel(null)} data-testid="us-cluster-clear">清除聚类筛选</button></>}</span></h3>
+                <h3 title="按影响面从大到小排列；点击查看改动内容">逐文件审阅 <span className="muted small">{shownFiles.length} 个{modSel && <> · <button className="link" onClick={() => setModSel(null)}>清除模块筛选</button></>}{clusterSel && <> · <button className="link" onClick={() => setClusterSel(null)} data-testid="us-cluster-clear">清除聚类筛选</button></>}</span></h3>
+                <div className="us-review-bar">
+                  <span role="status">已读 {viewedPaths.length} / {sum.stats.files}</span>
+                  <progress aria-label="审阅进度" value={viewedPaths.length} max={sum.stats.files} />
+                  <input type="search" value={fileSearch} onChange={(e) => setFileSearch(e.target.value)} placeholder="筛选文件路径" aria-label="筛选文件路径" />
+                  <label><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> 只看未读</label>
+                  <button className="btn btn-sm" disabled={!openNext} onClick={openNext}>下一未读</button>
+                </div>
                 <div className="us-clusters" data-testid="us-clusters" title="按目录 / 作者 / AI 痕迹把改动文件归组，点击可筛选下方列表">
                   <span className="muted small">改动聚类{authorsBusy ? '（识别作者中…）' : ''}：</span>
                   {!clusters.length && <span className="muted small">暂无</span>}
@@ -289,15 +401,34 @@ export function SummaryView() {
                     </button>
                   ))}
                 </div>
-                <table className="us-table"><thead><tr><th>文件</th><th title="新增/删除/修改/移动">状态</th><th className="num" title="新增与删除的行数">行</th><th className="num" title="函数 新增/删除/修改">函数</th><th className="num" title="直接或间接引用此文件的文件数">影响面</th><th /></tr></thead>
-                  <tbody>{clusteredFiles.map((f) => <tr key={f.path} data-testid="us-file">
-                    <td><button className="link" onClick={() => void openFile({ file: f.path })} title="查看这个文件的改动">{f.path}</button>{f.hub && <span className="us-hot" title="热点文件：被很多文件引用，改动影响面大">热点</span>}</td>
+                {shownFiles.length ? <table className="us-table"><thead><tr><th>文件</th><th title="新增/删除/修改/移动">状态</th><th className="num" title="新增与删除的行数">行</th><th className="num" title="函数 新增/删除/修改">函数</th><th className="num" title="直接或间接引用此文件的文件数">影响面</th><th /></tr></thead>
+                  <tbody>{shownFiles.map((f) => <tr key={f.path} data-testid="us-file" className={pv?.file?.path === f.path ? 'us-file-active' : undefined}>
+                    <td><button className="link" onClick={() => void openFile({ file: f.path })} title="查看这个文件的改动" aria-current={pv?.file?.path === f.path ? 'true' : undefined}>{f.path}</button>{isViewed(review, fileByPath.get(f.path)) && <span className="us-file-viewed small">已读</span>}{f.hub && <span className="us-hot" title="热点文件：被很多文件引用，改动影响面大">热点</span>}</td>
                     <td className="nw"><span className={`us-st st-${f.status}`}>{STATUS_TXT[f.status]}</span></td><td className="num"><b className="ad">+{f.add}</b> <b className="rm">−{f.del}</b></td>
                     <td className="num">{f.fns ? `${f.fns[0]}/${f.fns[1]}/${f.fns[2]}` : '—'}</td><td className="num">{f.blast || '—'}</td>
                     <td>{impactPaths.has(`p:${f.path}`) && <button className="btn btn-xs btn-ghost" onClick={() => deep('impact', f.path)} title="查看引用这个文件的代码">影响图</button>}</td></tr>)}</tbody></table>
+                  : <p className="muted small">{onlyUnread && matchingFiles.length ? '筛选范围内没有未读文件。' : '没有符合筛选条件的文件。'}</p>}
               </section>
             </div>
-            {pv && <PreviewPane p={pv} onClose={() => { previewRequest.current++; setPv(null) }} />}
+            {pv && <PreviewPane key={previewRequest.current} p={pv} onClose={() => { previewRequest.current++; setPv(null) }}
+              actions={draftFile && revision && !pv.loading && !pv.error && <>
+                <div className="us-review-buttons">
+                  {pv.fullDiff
+                    ? <button className="btn btn-sm" onClick={() => updateReview((current) => setViewed(current, revision, !isViewed(current, draftFile)))}>
+                      {isViewed(review, draftFile) ? '撤销已读' : '标记已读'}
+                    </button>
+                    : <button className="btn btn-sm" onClick={() => void openFile({ file: draftFile.path })}>查看文件差异</button>}
+                  <button className="btn btn-sm btn-ghost" disabled={!openNext} onClick={openNext}>下一未读</button>
+                </div>
+                <ReviewNoteEditor note={noteFor} save={(text) => updateReview((current) => saveReviewNote(current, {
+                  revision, path: pv.anchor?.side === 'b' ? draftFile.oldPath ?? draftFile.path : draftFile.path,
+                  beforeRef: res.beforeRef, afterRef: res.afterRef,
+                  side: pv.anchor?.side === 'b' ? 'before' : pv.anchor ? 'after' : undefined,
+                  line: pv.anchor?.line,
+                  ...noteFor,
+                  text
+                }))} />
+              </>} />}
           </div>)}
     </div>
   )

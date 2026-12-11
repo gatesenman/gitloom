@@ -256,7 +256,7 @@ function registerIpc(): void {
   }))
   ipcMain.handle('viz:resume', (_e, id: string, repo: string) => viz.resume(id, repo))
   ipcMain.handle('viz:snippet', (_e, id: string, o: Parameters<VizService['snippet']>[1]) => viz.snippet(id, o))
-  ipcMain.handle('viz:patch', (_e, id: string, file: string, oldFile?: string) => viz.patch(id, file, oldFile))
+  ipcMain.handle('viz:patch', (_e, id: string, file: string, oldFile?: string, complete?: boolean) => viz.patch(id, file, oldFile, complete))
   ipcMain.handle('viz:contents', (_e, id: string, before?: string, after?: string) => viz.contents(id, before, after))
   const vizModel = (): string => { const c = resolveCandidates(store.settings.ai, 'explain')[0]; return c ? `${c.profile.name} · ${c.model || '默认'}` : '' }
   ipcMain.handle('viz:aiInfo', (_e, id?: string) => { const model = vizModel(); return { model, cached: !!(id && model && viz.aiCached(id, model)) } })

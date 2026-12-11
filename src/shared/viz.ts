@@ -92,7 +92,16 @@ export interface StateMachine { id: string; name: string; file?: string; status:
 // ---- per-function control flow ----------------------------------------------------------------------------
 export interface FlowEntry { id: string; label: string; file: string; status: DiffStatus; owner?: string; graph: DiffGraph; changeSize: number; source?: 'static' | 'ai' }
 
-export interface ChangedFile { path: string; oldPath?: string; status: 'A' | 'D' | 'M' | 'R'; lang?: string; add?: number; del?: number }
+export interface ChangedFile {
+  path: string
+  oldPath?: string
+  status: 'A' | 'D' | 'M' | 'R'
+  /** Identity of the two Git entries and paths, independent of other changed files. */
+  revision?: string
+  lang?: string
+  add?: number
+  del?: number
+}
 
 export interface SummaryCount { added: number; removed: number; modified: number; moved?: number }
 export interface VizSummary {

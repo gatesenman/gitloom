@@ -1,6 +1,7 @@
 /** Fire matching event rules after a successful git op — never throws into the git path. */
 import { SAFE_DEFAULT_CHECKS } from '@shared/health'
 import type { HealthReport } from '@shared/health'
+import type { WikiIngestResult } from '@shared/wiki'
 import {
   type TriggerEvent, type EventRule, type RuleRunStatus,
   eventFromRunLabel, rulesForEvent, ACTION_LABELS
@@ -90,8 +91,7 @@ async function runOne(
 
 type Api = {
   healthRun?: (opts: unknown) => Promise<HealthReport>
-  wikiStatus?: (root: string, repo: string) => Promise<{ exists?: boolean; settings?: { enabledAuto?: boolean } }>
-  wikiIngest?: (root: string, repo: string, n: number) => Promise<{ message?: string }>
+  wikiIngest?: (root: string, repo: string, n: number, automatic: boolean) => Promise<WikiIngestResult>
 }
 
 function api(): Api {
@@ -114,11 +114,9 @@ async function runHealth(repo: string, projectRoot?: string | null): Promise<{ s
 async function runWiki(projectRoot: string | null | undefined, repo: string): Promise<{ status: RuleRunStatus; message?: string }> {
   if (!projectRoot) return { status: 'skip', message: '无项目根目录' }
   const a = api()
-  if (!a.wikiStatus || !a.wikiIngest) return { status: 'skip', message: '当前版本无 Wiki API' }
-  const st = await a.wikiStatus(projectRoot, repo)
-  if (!st?.exists) return { status: 'skip', message: '尚未建立项目 Wiki' }
-  const r = await a.wikiIngest(projectRoot, repo, 8)
-  return { status: 'ok', message: r?.message || '已轻量更新 Wiki' }
+  if (!a.wikiIngest) return { status: 'skip', message: '当前版本无 Wiki API' }
+  const r = await a.wikiIngest(projectRoot, repo, 8, true)
+  return { status: r.added ? 'ok' : 'skip', message: r.message }
 }
 
 function runLog(rule: EventRule, repo: string): { status: RuleRunStatus; message?: string } {

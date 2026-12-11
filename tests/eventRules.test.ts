@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   shouldRun, normalizeState, makeRule, fromPreset, RULE_PRESETS,
   eventFromRunLabel, hasSameCombo, upsertRule, toggleRule, emptyState, rulesForEvent
@@ -49,6 +49,7 @@ describe('eventRulesStore localStorage (mocked)', () => {
       removeItem: (k: string) => { mem.delete(k) }
     })
   })
+  afterEach(() => vi.unstubAllGlobals())
   it('persists per project', async () => {
     const { loadRules, saveRule, setRuleEnabled, deleteRule, clearAllRules } = await import('../src/renderer/src/lib/eventRulesStore')
     clearAllRules()
@@ -60,5 +61,22 @@ describe('eventRulesStore localStorage (mocked)', () => {
     expect(loadRules('proj-1').rules[0].enabled).toBe(false)
     deleteRule('proj-1', r.id)
     expect(loadRules('proj-1').rules).toHaveLength(0)
+  })
+
+  it('runs the shared Wiki ingest as automatic and records no-op and failed runs', async () => {
+    const { loadRules, saveRule } = await import('../src/renderer/src/lib/eventRulesStore')
+    const { fireEventRules } = await import('../src/renderer/src/lib/eventRulesRunner')
+    const rule = makeRule({ event: 'commit', action: 'wiki' })
+    saveRule('project', rule)
+    const wikiIngest = vi.fn()
+      .mockResolvedValueOnce({ added: 0, message: '项目 Wiki 未开启自动更新' })
+      .mockRejectedValueOnce(new Error('无法读取 Wiki 提交范围'))
+    vi.stubGlobal('window', { api: { wikiIngest } })
+    const ctx = { projectId: 'project', projectRoot: '/project', repo: '/project/repo', event: 'commit' as const }
+    await fireEventRules(ctx)
+    expect(wikiIngest).toHaveBeenCalledWith('/project', '/project/repo', 8, true)
+    expect(loadRules('project').rules[0].lastRun).toMatchObject({ status: 'skip', message: '项目 Wiki 未开启自动更新' })
+    await fireEventRules(ctx)
+    expect(loadRules('project').rules[0].lastRun).toMatchObject({ status: 'err', message: '无法读取 Wiki 提交范围' })
   })
 })

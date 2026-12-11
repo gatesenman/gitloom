@@ -8,6 +8,7 @@ import { DiffPane } from '../components/DiffPane'
 import { Empty, Resizer, Skeleton, Spinner, StatusBadge, pool, useMenu, useToast, usePersistentState } from '../components/ui'
 import { RepoKindIcon } from '../components/RepoBits'
 import { reposUnder } from '../lib/tree'
+import { fireAfterRunSuccess } from '../lib/eventRulesRunner'
 
 type Area = 'staged' | 'unstaged' | 'conflicted'
 type Sel = { repo: string; path: string; area: Area; origPath?: string } | null
@@ -93,6 +94,7 @@ export default function CrossChanges() {
     if (!m) return
     try {
       const sha = await git.commit(repo, m, {})
+      fireAfterRunSuccess({ label: '提交', projectId: project?.id, projectRoot: project?.root, repo, toast })
       setMsgs((x) => ({ ...x, [repo]: '' }))
       toast('ok', `${base(repo)}：已提交 ${String(sha).slice(0, 7)}`, { label: '撤销提交', onClick: async () => { await git.reset(repo, 'HEAD~1', 'soft'); setMsgs((x) => ({ ...x, [repo]: m })); after(repo); toast('info', `${base(repo)}：已撤销提交（改动保留在暂存区）`) } })
     } catch (e) { toast('err', `${base(repo)}：提交失败：${errMsg(e)}`) }

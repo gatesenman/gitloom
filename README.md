@@ -181,6 +181,10 @@ See that directory's README for the full feature and development guide.
 
 *Architecture & knowledge, project Wiki: knowledge base built from the code*
 
+In **Architecture & knowledge → Wiki**, select a repository and ingest Git commits. The first run takes the latest batch from the current HEAD. Later runs import new commits in batches and deduplicate full SHAs per repository. Review the draft alongside the Git evidence, edit it, and publish it as a topic. Ask Wiki can open cited lines and save the answer with its sources.
+
+To ingest after an operation in GitLoom, enable automatic updates in Wiki and configure a Wiki action under **Automation → Event triggers**. Ingestion and questions share a project budget which reserves estimated tokens before every model request and resets at local midnight. Git evidence, rule-based drafts, and search remain available when the budget is exhausted. The repository post-commit hook continues to write its own Markdown files. Use the Wiki migration action to copy existing `docs/llmwiki` pages into the local knowledge base.
+
 ![Architecture & knowledge, knowledge graph: relationships between files, modules and symbols](docs/screenshots/40-knowledge-graph.png)
 
 *Architecture & knowledge, knowledge graph: relationships between files, modules and symbols*

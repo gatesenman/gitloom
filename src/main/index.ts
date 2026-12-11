@@ -21,6 +21,8 @@ import { splitArgs } from './git/parse'
 import { detectForge, listPRs, createPR, listIssues } from './forge'
 import type { AIAction, AppSettings, WorkspaceState, AIChatMessage, AIProfile } from '../shared/types'
 import * as wiki from './wiki'
+import { collectWikiCommits } from './wikiGit'
+import type { WikiSettings } from '../shared/wiki'
 import * as kgraph from './graph'
 import { HealthEngine, mergeReviewIntoReport } from './health'
 import type { HealthRunOptions, FindingStatus } from '../shared/health'
@@ -366,18 +368,16 @@ function registerIpc(): void {
   ipcMain.handle('wiki:ensure', (_e, projectRoot: string) => wiki.ensureWiki(projectRoot, ud()))
   ipcMain.handle('wiki:list', (_e, projectRoot: string) => wiki.listWikiPages(projectRoot, ud()))
   ipcMain.handle('wiki:read', (_e, projectRoot: string, rel: string) => wiki.readWikiPage(projectRoot, ud(), rel))
-  ipcMain.handle('wiki:ingest', async (_e, projectRoot: string, repo: string, limit = 10) => {
-    const commits = await git.log(repo, { limit })
-    const withFiles = []
-    for (const c of commits.slice(0, limit)) {
-      let files: string[] = []
-      try { const d = await git.commitDetail(repo, c.hash); files = (d?.files ?? []).map((f: { path: string }) => f.path) } catch { /* */ }
-      withFiles.push({ hash: c.hash, short: c.short, subject: c.subject, body: c.body, files })
-    }
-    return wiki.ingestWiki({ projectRoot, userData: ud(), repo, commits: withFiles, ai: store.settings.ai })
-  })
+  ipcMain.handle('wiki:ingest', (_e, projectRoot: string, repo: string, limit = 10, automatic = false) =>
+    wiki.ingestWiki({
+      projectRoot, userData: ud(), repo, automatic, ai: store.settings.ai,
+      commits: (base, known) => collectWikiCommits(git, repo, limit, base, known)
+    }))
+  ipcMain.handle('wiki:readDraft', (_e, root: string, id: string) => wiki.readWikiDraft(root, ud(), id))
+  ipcMain.handle('wiki:publishDraft', (_e, root: string, id: string, opts: { title: string; content: string }) => wiki.publishWikiDraft(root, ud(), id, opts))
+  ipcMain.handle('wiki:dismissDraft', (_e, root: string, id: string) => wiki.dismissWikiDraft(root, ud(), id))
   ipcMain.handle('wiki:migrate', (_e, projectRoot: string, legacyDir: string) => wiki.migrateLegacyWiki(projectRoot, ud(), legacyDir))
-  ipcMain.handle('wiki:saveSettings', (_e, projectRoot: string, patch: Partial<wiki.WikiSettings>) => wiki.saveWikiSettings(projectRoot, ud(), patch))
+  ipcMain.handle('wiki:saveSettings', (_e, projectRoot: string, patch: Partial<WikiSettings>) => wiki.saveWikiSettings(projectRoot, ud(), patch))
   ipcMain.handle('wiki:write', (_e, projectRoot: string, opts: { rel?: string; title: string; content: string; summary?: string }) => wiki.writeWikiPage(projectRoot, ud(), opts))
   ipcMain.handle('wiki:reveal', (_e, projectRoot: string) => { const root = wiki.wikiRoot(projectRoot, ud()); shell.showItemInFolder(root); return root })
   // ── 0.6.5 knowledge graph ──
@@ -552,4 +552,3 @@ try {
 } catch (e) {
   console.warn('[gatesenman-update] bridge failed', e);
 }
-

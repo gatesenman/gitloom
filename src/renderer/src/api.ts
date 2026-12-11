@@ -191,6 +191,12 @@ export const viz = {
 
 export const crossReview = {
   sources: () => window.api.reviewSources(),
+  clis: () => window.api.reviewClis(),
+  packs: () => window.api.reviewPacks(),
+  importPack: () => window.api.reviewImportPack(),
+  exportPackage: (req: import('@shared/review').ReviewTarget) => window.api.reviewExport(req),
+  importReport: (req: import('@shared/review').ReviewTarget, vendor: import('@shared/review').ReviewCliId, confirmed: boolean) =>
+    window.api.reviewImport(req, vendor, confirmed),
   list: (repo: string) => window.api.reviewList(repo),
   get: (repo: string, id: string) => window.api.reviewGet(repo, id),
   start: (req: import('@shared/review').StartReview) => window.api.reviewStart(req),

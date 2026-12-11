@@ -15,7 +15,10 @@ import { buildPrompt, chat, unfence } from './ai'
 import { callProfile, listProfileModels, migrateAI, chatWithFallback, resolveCandidates } from './aiClient'
 import { VizService, type VizDeps } from './viz/service'
 import { ReviewService } from './review/service'
-import type { StartReview } from '../shared/review'
+import type { ReviewCliId, ReviewTarget, StartReview } from '../shared/review'
+import { NativeReview } from './review/native'
+import { importPack } from './review/packs'
+import { REPORT_LIMIT } from './review/adapters'
 import { VizPool } from './viz/pool'
 import { gitSpawn } from './viz/local'
 import type { VizRequest } from '../shared/viz'
@@ -249,14 +252,43 @@ function registerIpc(): void {
     }
   }
   const viz = new VizService(vizDeps)
-  const review = new ReviewService(path.join(path.dirname(store.file), 'review-sessions-v1'), viz, () => store.settings.ai)
+  const review = new ReviewService(path.join(path.dirname(store.file), 'review-sessions-v1'), viz, () => store.settings.ai,
+    callProfile, new NativeReview(() => store.settings.reviewClis ?? {}), () => store.settings.reviewPacks ?? {})
   ipcMain.handle('review:sources', () => review.sources())
+  ipcMain.handle('review:clis', () => review.clis())
+  ipcMain.handle('review:packs', () => review.packs())
   ipcMain.handle('review:list', (_e, repo: string) => review.list(repo))
   ipcMain.handle('review:get', (_e, repo: string, id: string) => review.get(repo, id))
   ipcMain.handle('review:start', (_e, req: StartReview) => review.start(req))
   ipcMain.handle('review:retry', (_e, repo: string, id: string, profileId: string) => review.retry(repo, id, profileId))
   ipcMain.handle('review:cancel', (_e, repo: string, id: string, profileId: string) => review.cancel(repo, id, profileId))
   ipcMain.handle('review:evidence', (_e, repo: string, id: string, findingId: string) => review.evidence(repo, id, findingId))
+  const pickReviewFile = async (title: string, extensions: string[], maxBytes: number) => {
+    const picked = await dialog.showOpenDialog(win!, { title, properties: ['openFile'], filters: [{ name: title, extensions }] })
+    if (picked.canceled || !picked.filePaths[0]) return null
+    const file = picked.filePaths[0]
+    const handle = await fsp.open(file, 'r')
+    try {
+      const stat = await handle.stat()
+      if (!stat.isFile() || stat.size > maxBytes) throw new Error('无法导入：文件类型或大小不符合要求')
+      const buffer = Buffer.alloc(maxBytes + 1)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+      if (bytesRead > maxBytes) throw new Error('无法导入：文件超过大小限制')
+      return { file, text: buffer.toString('utf8', 0, bytesRead) }
+    } finally { await handle.close() }
+  }
+  ipcMain.handle('review:importPack', async () => {
+    const chosen = await pickReviewFile('导入自定义审阅方案包', ['md'], 64_000)
+    return chosen ? importPack(chosen.file, chosen.text) : null
+  })
+  ipcMain.handle('review:export', async (_e, req: ReviewTarget) => {
+    const picked = await dialog.showOpenDialog(win!, { title: '导出固定审阅包', properties: ['openDirectory', 'createDirectory'] })
+    return picked.canceled || !picked.filePaths[0] ? null : review.exportPackage(req, picked.filePaths[0])
+  })
+  ipcMain.handle('review:import', async (_e, req: ReviewTarget, vendor: ReviewCliId, confirmed: boolean) => {
+    const chosen = await pickReviewFile('导入审阅报告', ['json', 'jsonl', 'md', 'txt'], REPORT_LIMIT)
+    return chosen ? review.importReport(req, chosen.text, vendor, confirmed) : null
+  })
   ipcMain.handle('viz:analyze', (e, req: VizRequest, reqId?: string) => track(reqId, async (signal) => {
     let last = 0
     const slow = Number(process.env.GITLOOM_VIZ_SLOWMO ?? 0)   // e2e: make 停止 testable on tiny / cached fixtures

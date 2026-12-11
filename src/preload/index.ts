@@ -50,6 +50,12 @@ const api = {
   vizAnalyze: (req: unknown, reqId?: string) => ipcRenderer.invoke('viz:analyze', req, reqId),
   vizResume: (id: string, repo: string) => ipcRenderer.invoke('viz:resume', id, repo) as Promise<import('../shared/viz').VizResult>,
   reviewSources: () => ipcRenderer.invoke('review:sources') as Promise<import('../shared/review').ReviewSource[]>,
+  reviewClis: () => ipcRenderer.invoke('review:clis') as Promise<import('../shared/review').ReviewCliProbe[]>,
+  reviewPacks: () => ipcRenderer.invoke('review:packs') as Promise<(import('../shared/review').ReviewPack & { enabled: boolean })[]>,
+  reviewImportPack: () => ipcRenderer.invoke('review:importPack') as Promise<import('../shared/review').ReviewPack | null>,
+  reviewExport: (req: import('../shared/review').ReviewTarget) => ipcRenderer.invoke('review:export', req) as Promise<{ path: string; session: import('../shared/review').ReviewSession } | null>,
+  reviewImport: (req: import('../shared/review').ReviewTarget, vendor: import('../shared/review').ReviewCliId, confirmed: boolean) =>
+    ipcRenderer.invoke('review:import', req, vendor, confirmed) as Promise<import('../shared/review').ReviewSession | null>,
   reviewList: (repo: string) => ipcRenderer.invoke('review:list', repo) as Promise<import('../shared/review').ReviewSessionSummary[]>,
   reviewGet: (repo: string, id: string) => ipcRenderer.invoke('review:get', repo, id) as Promise<import('../shared/review').ReviewSession>,
   reviewStart: (req: import('../shared/review').StartReview) => ipcRenderer.invoke('review:start', req) as Promise<import('../shared/review').ReviewSession>,

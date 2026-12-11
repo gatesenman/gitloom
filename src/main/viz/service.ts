@@ -500,12 +500,18 @@ export class VizService {
     return patch
   }
 
-  async withReviewSnapshot<T>(id: string, repo: string, read: (snapshot: VizResult, patch: (file: ChangedFile) => Promise<string>, content: (path: string) => Promise<string>) => Promise<T>): Promise<T> {
+  async withReviewSnapshot<T>(id: string, repo: string, read: (snapshot: VizResult, patch: (file: ChangedFile) => Promise<string>, content: (path: string, maxBytes?: number) => Promise<string>) => Promise<T>): Promise<T> {
     const s = this.requireResult(id)
     if (s.result.repo !== repo) throw new Error('该审阅快照属于其他仓库，请重新分析')
-    return readSnapshot(s.snapshots, () => read(s.result,
+    return readSnapshot(s.snapshots, (env) => read(s.result,
       (file) => this.diff(s, file.oldPath ? [file.oldPath, file.path] : [file.path], 3),
-      (path) => this.content(s, s.result.afterRef, path)))
+      async (path, maxBytes) => {
+        if (maxBytes !== undefined) {
+          const size = await this.git(repo, ['cat-file', '-s', `${s.result.afterRef}:${path}`], true, env)
+          if (!size.trim() || Number(size) > maxBytes) throw new Error('快照文件超出审阅输入限制')
+        }
+        return this.content(s, s.result.afterRef, path)
+      }))
   }
   /** unified diff lines of one file restricted to the line ranges of a node (or a plain excerpt if unchanged) */
   async snippet(id: string, o: { before?: { file: string; line: number; endLine?: number }; after?: { file: string; line: number; endLine?: number } }): Promise<{ lines: { t: ' ' | '+' | '-' | '@'; text: string; b?: number; a?: number }[]; changed: boolean }> {

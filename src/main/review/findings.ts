@@ -1,12 +1,12 @@
 import { createHash } from 'crypto'
 import { z } from 'zod'
-import type { EvidenceAnchor, MergedReviewFinding, ReviewFinding, ReviewSeverity, ReviewSource } from '../../shared/review'
+import { reviewSourceKey, type EvidenceAnchor, type MergedReviewFinding, type ReviewFinding, type ReviewSeverity, type ReviewSource } from '../../shared/review'
 import type { ChangedFile } from '../../shared/viz'
 
 export interface ReviewPatch { file: ChangedFile; patch: string }
 
 const field = (max: number) => z.string().trim().min(1).max(max)
-const rawFinding = z.object({
+export const rawFinding = z.object({
   severity: field(40), rule: field(120), title: field(240), description: field(3000), suggestion: field(3000),
   file: z.string().min(1).max(4096), side: z.enum(['before', 'after']), startLine: z.number(), endLine: z.number()
 })
@@ -92,10 +92,10 @@ export function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
-export function createFinding(raw: RawFinding, source: ReviewSource, validate: ReturnType<typeof evidenceValidator>): ReviewFinding {
+export function createFinding(raw: RawFinding, source: ReviewSource, validate: ReturnType<typeof evidenceValidator>, aliases?: Record<string, ReviewSeverity>): ReviewFinding {
   return {
-    id: digest([source.profileId, raw]), source,
-    originalSeverity: raw.severity, severity: normalizeSeverity(raw.severity), rule: raw.rule,
+    id: digest([reviewSourceKey(source), raw]), source,
+    originalSeverity: raw.severity, severity: aliases && Object.hasOwn(aliases, raw.severity.toLowerCase()) ? aliases[raw.severity.toLowerCase()] : normalizeSeverity(raw.severity), rule: raw.rule,
     title: raw.title, description: raw.description, suggestion: raw.suggestion, evidence: validate(raw)
   }
 }
@@ -122,7 +122,7 @@ const severityOrder: ReviewSeverity[] = ['critical', 'high', 'medium', 'low', 'i
 export function mergeFindings(findings: ReviewFinding[]): MergedReviewFinding[] {
   const groups: ReviewFinding[][] = []
   for (const finding of new Map(findings.map((f) => [f.id, f])).values()) {
-    const group = groups.find((g) => g.every((prior) => prior.source.profileId !== finding.source.profileId && similar(prior, finding)))
+    const group = groups.find((g) => g.every((prior) => reviewSourceKey(prior.source) !== reviewSourceKey(finding.source) && similar(prior, finding)))
     if (group) group.push(finding)
     else groups.push([finding])
   }

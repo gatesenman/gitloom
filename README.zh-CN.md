@@ -118,6 +118,8 @@ npm run build
 
 *PR 与 Issue：查看 GitHub / GitLab 的拉取请求、合并请求与 Issue*
 
+在「看懂改动」里打开固定审阅，展开「核对 GitHub PR / GitLab MR」并输入编号，可核对审阅范围与远端提交、查看检查项或流水线。对 GitLab，界面会分别显示源提交流水线和 GitLab 报告的合并结果流水线。版本一致且 MR 开放时，可选择一条有已验证证据的发现，编辑正文并预览位置，再确认发布到远端讨论。GitLab 私有项目读取和讨论发布需要在「设置 → Forge」配置相应权限的 Token，自托管实例需配置与仓库远端匹配的 HTTPS 地址。
+
 ![AI 助手：围绕当前仓库对话，附带建议问题](docs/screenshots/24-ai-assistant.png)
 
 *AI 助手：围绕当前仓库对话，附带建议问题*

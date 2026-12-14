@@ -104,14 +104,21 @@ export interface GitHubReviewComparison {
   checks?: { items: { id: number; name: string; status: string; conclusion: string | null }[]; total: number }
 }
 
-export interface GitHubCommentRequest {
+export interface ForgeReviewComparison extends GitHubReviewComparison {
+  kind: 'github' | 'gitlab'
+  open?: boolean
+  pipeline?: { id: number; status: string; url: string } | null
+  mergeResultPipeline?: { id: number; sha: string; status: string; url: string }
+}
+
+export interface ReviewCommentRequest {
   sessionId: string
   number: number
   findingId: string
   body: string
 }
 
-export interface GitHubCommentPreview {
+export interface ReviewCommentPreview {
   key: string
   number: number
   title: string

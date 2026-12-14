@@ -1,7 +1,7 @@
 // GitHub + GitLab REST helpers. Tokens come from settings (encrypted at rest).
 import type { ForgeIssue, ForgeKind, ForgePR, ForgeRemote, ForgeSettings } from '../shared/types'
 import { createHash } from 'node:crypto'
-import type { GitHubCommentPreview, GitHubCommentRequest, GitHubReviewComparison, ReviewSession, ReviewSessionSummary } from '../shared/review'
+import type { ReviewCommentPreview, ReviewCommentRequest, GitHubReviewComparison, ReviewSession, ReviewSessionSummary } from '../shared/review'
 
 function parseRemoteUrl(url: string): ForgeRemote | null {
   // git@github.com:owner/repo.git  |  https://github.com/owner/repo.git
@@ -22,9 +22,16 @@ function parseRemoteUrl(url: string): ForgeRemote | null {
   return { kind: k, owner, repo, host, url }
 }
 
-export function detectForge(remotes: { name: string; fetchUrl: string }[]): ForgeRemote | null {
+export function detectForge(remotes: { name: string; fetchUrl: string }[], gitlabBaseUrl?: string): ForgeRemote | null {
   const origin = remotes.find((r) => r.name === 'origin') ?? remotes[0]
-  return origin ? parseRemoteUrl(origin.fetchUrl) : null
+  const forge = origin ? parseRemoteUrl(origin.fetchUrl) : null
+  if (forge && gitlabBaseUrl) {
+    try {
+      const url = new URL(gitlabBaseUrl)
+      if (url.protocol === 'https:' && url.host.toLowerCase() === forge.host.toLowerCase()) forge.kind = 'gitlab'
+    } catch { /* Ignore invalid settings until calling GitLab. */ }
+  }
+  return forge
 }
 
 async function gh(token: string, path: string, init: RequestInit = {}, host = 'api.github.com'): Promise<unknown> {
@@ -223,7 +230,7 @@ function hasCommentLines(patch: string, side: 'before' | 'after', start: number,
   return false
 }
 
-export async function previewGitHubComment(forge: ForgeRemote, token: string, session: ReviewSession, req: GitHubCommentRequest): Promise<GitHubCommentPreview> {
+export async function previewGitHubComment(forge: ForgeRemote, token: string, session: ReviewSession, req: ReviewCommentRequest): Promise<ReviewCommentPreview> {
   const { repoPath, pullPath } = githubPullPath(forge, req.number)
   const finding = session.findings.find((entry) => entry.primary.id === req.findingId)?.primary
   const evidence = finding?.evidence
@@ -243,7 +250,7 @@ export async function previewGitHubComment(forge: ForgeRemote, token: string, se
   }
   const latest = await githubPull(token, pullPath)
   if (latest.state !== 'open' || latest.headSha !== pr.headSha || latest.baseSha !== pr.baseSha) throw new Error('PR 版本已变化，请重新预览')
-  const comment: Omit<GitHubCommentPreview, 'key'> = { number: req.number, title: latest.title, commit: pr.headSha, path: file.filename,
+  const comment: Omit<ReviewCommentPreview, 'key'> = { number: req.number, title: latest.title, commit: pr.headSha, path: file.filename,
     side: evidence.side === 'before' ? 'LEFT' : 'RIGHT', startLine: evidence.startLine, line: evidence.endLine, body }
   const key = createHash('sha256').update(JSON.stringify([pullPath.toLowerCase(), session.id, req.findingId, pr.baseSha, comment])).digest('hex')
   return { ...comment, key }
@@ -251,7 +258,7 @@ export async function previewGitHubComment(forge: ForgeRemote, token: string, se
 
 const publishing = new Set<string>()
 
-export async function publishGitHubComment(forge: ForgeRemote, token: string, session: ReviewSession, req: GitHubCommentRequest, key: string): Promise<{ url: string }> {
+export async function publishGitHubComment(forge: ForgeRemote, token: string, session: ReviewSession, req: ReviewCommentRequest, key: string): Promise<{ url: string }> {
   const { pullPath } = githubPullPath(forge, req.number)
   const marker = '<!-- gitloom-review:' + createHash('sha256').update(JSON.stringify([pullPath.toLowerCase(), session.id, req.findingId])).digest('hex') + ' -->'
   if (publishing.has(marker)) throw new Error('该意见正在发布')

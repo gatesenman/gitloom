@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { REVIEW_CLIS, reviewSourceKey, type GitHubCommentPreview, type GitHubReviewComparison, type MergedReviewFinding, type ReviewCliId, type ReviewCliProbe, type ReviewFinding, type ReviewPack,
+import { REVIEW_CLIS, reviewSourceKey, type ReviewCommentPreview, type ForgeReviewComparison, type MergedReviewFinding, type ReviewCliId, type ReviewCliProbe, type ReviewFinding, type ReviewPack,
   type ReviewRun, type ReviewSession, type ReviewSessionSummary, type ReviewSeverity, type ReviewSource, type ReviewTarget, type StartReview } from '@shared/review'
 import type { VizResult } from '@shared/viz'
 import { app, crossReview, errMsg } from '../api'
@@ -17,11 +17,13 @@ const sourceLabel = (s: ReviewSource) => `${s.profileName} · ${s.vendor} / ${s.
 const executionLabel = { model: '模型 API', 'native-cli': '原生 CLI', import: '报告导入' } as const
 const rangeLabel = (s: ReviewSessionSummary) => `${s.beforeRef.slice(0, 8)} → ${s.afterRef.slice(0, 8)}`
 
-function GitHubDeliveryCheck({ repo, session }: { repo: string; session: ReviewSession }) {
+function ForgeDeliveryCheck({ repo, session }: { repo: string; session: ReviewSession }) {
   const [number, setNumber] = useState('')
-  const [result, setResult] = useState<GitHubReviewComparison>()
+  const [result, setResult] = useState<ForgeReviewComparison>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const pipeline = result?.pipeline
+  const mergeResultPipeline = result?.mergeResultPipeline
   const prNumber = Number(number.trim())
   const valid = /^\d+$/.test(number.trim()) && Number.isSafeInteger(prNumber) && prNumber > 0
   const check = async () => {
@@ -32,10 +34,10 @@ function GitHubDeliveryCheck({ repo, session }: { repo: string; session: ReviewS
     finally { setBusy(false) }
   }
   return <details className="cross-review-setup">
-    <summary>核对 GitHub PR 版本和检查项</summary>
-    <p className="muted small">输入当前仓库的 PR 编号，核对本轮审阅与远端版本。版本一致后可预览并发布行级意见。</p>
+    <summary>核对 GitHub PR / GitLab MR</summary>
+    <p className="muted small">输入当前仓库的 PR 或 MR 编号，核对本轮审阅与远端版本。版本一致后可预览并发布行级意见。</p>
     <form className="cross-review-row" onSubmit={(e) => { e.preventDefault(); void check() }}>
-      <label>GitHub PR 编号 <input inputMode="numeric" value={number} disabled={busy}
+      <label>PR / MR 编号 <input inputMode="numeric" value={number} disabled={busy}
         onChange={(e) => { setNumber(e.target.value); setResult(undefined); setError('') }} /></label>
       <button type="submit" className="btn btn-xs" disabled={!valid || busy}>{busy ? '核对中…' : '核对最新版本'}</button>
     </form>
@@ -43,30 +45,39 @@ function GitHubDeliveryCheck({ repo, session }: { repo: string; session: ReviewS
     {result && <>
       <p role="status">
         {result.version === 'match' ? '提交版本一致' :
-          result.version === 'stale' ? '版本不一致，请用最新 PR 范围重新审阅' : '无法核对（本地工作区、暂存区或 GitHub 未提供共同祖先）'}
+          result.version === 'stale' ? '版本不一致，请按最新远端范围重新审阅' : '无法核对（本地工作区、暂存区或远端未提供完整提交信息）'}
         {' · '}<button type="button" className="btn btn-xs btn-ghost" onClick={() => window.api.openExternal(result.url)}>打开 #{result.number} {result.title}</button>
       </p>
-      <p className="muted small">本地 {rangeLabel(session)} · 远端基线 {result.baseSha.slice(0, 8)} · 共同祖先 {result.mergeBaseSha?.slice(0, 8) ?? '未核对'} · 远端 HEAD {result.headSha.slice(0, 8)}</p>
-      <div className="small">{!result.checks ? '无法读取检查项（请核对 GitHub Checks 读取权限）'
+      <p className="muted small">本地 {rangeLabel(session)} · 远端基线 {result.baseSha.slice(0, 8) || '未核对'} · 共同祖先 {result.mergeBaseSha?.slice(0, 8) ?? '未核对'} · 远端 HEAD {result.headSha.slice(0, 8) || '未核对'}</p>
+      {result.kind === 'gitlab' ? <div className="small">
+        <p>{pipeline ? <button type="button" className="btn btn-xs btn-ghost"
+          onClick={() => window.api.openExternal(pipeline.url)}>GitLab 源提交流水线 #{pipeline.id} · {pipeline.status}</button>
+          : pipeline === null ? '当前源提交没有可见的 MR 流水线' : '无法读取源提交流水线（请核对读取权限）'}</p>
+        {mergeResultPipeline && <p><button type="button" className="btn btn-xs btn-ghost"
+          onClick={() => window.api.openExternal(mergeResultPipeline.url)}>GitLab 合并结果流水线 #{mergeResultPipeline.id} · {mergeResultPipeline.status} · {mergeResultPipeline.sha.slice(0, 8)}</button></p>}
+      </div>
+        : <div className="small">{!result.checks ? '无法读取检查项（请核对 GitHub Checks 读取权限）'
         : !result.checks.total ? '该 HEAD 没有 GitHub Check Runs' : <>
           <p>GitHub 检查项（显示 {result.checks.items.length} / {result.checks.total}）</p>
           <ul>{result.checks.items.map((item) => <li key={item.id}>{item.name} · {item.conclusion ?? item.status}</li>)}</ul>
-        </>}</div>
-      {result.version === 'match' && <GitHubCommentForm repo={repo} session={session} number={result.number} />}
+        </>}</div>}
+      {result.open === false && <p className="small">MR 已关闭或合并</p>}
+      {result.version === 'match' && result.open !== false && <ForgeCommentForm repo={repo} session={session}
+        number={result.number} platform={result.kind === 'gitlab' ? 'GitLab' : 'GitHub'} />}
     </>}
   </details>
 }
 
-function GitHubCommentForm({ repo, session, number }: { repo: string; session: ReviewSession; number: number }) {
+function ForgeCommentForm({ repo, session, number, platform }: { repo: string; session: ReviewSession; number: number; platform: string }) {
   const [findingId, setFindingId] = useState('')
   const [body, setBody] = useState('')
-  const [preview, setPreview] = useState<GitHubCommentPreview>()
+  const [preview, setPreview] = useState<ReviewCommentPreview>()
   const [url, setUrl] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const eligible = session.findings.map(({ primary }) => primary).filter((item) => item.evidence.status === 'verified')
   if (!eligible.length) return null
-  const submit = async (draft?: GitHubCommentPreview) => {
+  const submit = async (draft?: ReviewCommentPreview) => {
     if (busy || !findingId || !body.trim()) return
     const req = { sessionId: session.id, number, findingId, body }
     setBusy(true); setError(''); setUrl('')
@@ -94,10 +105,10 @@ function GitHubCommentForm({ repo, session, number }: { repo: string; session: R
     {preview && <div className="card">
       <p>#{preview.number} {preview.title} · {preview.commit.slice(0, 8)} · {preview.path}:{preview.startLine}–{preview.line}（{preview.side === 'LEFT' ? '改动前' : '改动后'}）</p>
       <pre style={{ whiteSpace: 'pre-wrap' }}>{preview.body}</pre>
-      <button type="button" className="btn btn-xs btn-primary" disabled={busy} onClick={() => void submit(preview)}>确认发布到 GitHub</button>
+      <button type="button" className="btn btn-xs btn-primary" disabled={busy} onClick={() => void submit(preview)}>确认发布到 {platform}</button>
     </div>}
     {error && <p role="alert">{error}</p>}
-    {url && <button type="button" className="btn btn-xs" onClick={() => window.api.openExternal(url)}>意见已发布 · 在 GitHub 查看</button>}
+    {url && <button type="button" className="btn btn-xs" onClick={() => window.api.openExternal(url)}>意见已发布 · 在 {platform} 查看</button>}
   </details>
 }
 
@@ -283,7 +294,7 @@ export function CrossReviewPanel({ repo, projectRoot, snapshot, openEvidence, sa
       {shownId && !current && !error && <p role="status" className="small">正在读取审阅会话…</p>}
       {current && <ReviewResults key={current.id} session={current} active={current.snapshotKey === snapshot?.key}
         act={act} openEvidence={(f) => openEvidence(current, f)} saveNote={(f) => saveNote(current, f)} saveWiki={projectRoot ? saveWiki : undefined} />}
-      {current && <GitHubDeliveryCheck key={`${repo}:${current.id}`} repo={repo} session={current} />}
+      {current && <ForgeDeliveryCheck key={`${repo}:${current.id}`} repo={repo} session={current} />}
     </div>}
   </details>
 }

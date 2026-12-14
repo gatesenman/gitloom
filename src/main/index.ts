@@ -26,7 +26,8 @@ import { gitSpawn } from './viz/local'
 import type { VizRequest } from '../shared/viz'
 import { splitArgs } from './git/parse'
 import { compareGitHubReview, detectForge, listPRs, createPR, listIssues, previewGitHubComment, publishGitHubComment } from './forge'
-import type { GitHubCommentRequest } from '../shared/review'
+import type { ForgeReviewComparison, ReviewCommentRequest } from '../shared/review'
+import { compareGitLabReview, previewGitLabComment, publishGitLabComment } from './gitlabReview'
 import type { AIAction, AppSettings, WorkspaceState, AIChatMessage, AIProfile } from '../shared/types'
 import * as wiki from './wiki'
 import { collectWikiCommits } from './wikiGit'
@@ -334,21 +335,32 @@ function registerIpc(): void {
     await fsp.writeFile(target, Buffer.from(data, encoding))
     return target
   })
+  const forgeSettings = () => store.settings.forge ?? { githubToken: '', gitlabToken: '', gitlabBaseUrl: 'https://gitlab.com' }
+  const findForge = async (repo: string) => detectForge(await git.remotes(repo), forgeSettings().gitlabBaseUrl)
   ipcMain.handle('forge:detect', async (_e, repo: string) => detectForge(await git.remotes(repo)))
-  ipcMain.handle('forge:compareReview', async (_e, repo: string, sessionId: string, number: number) => {
-    const f = detectForge(await git.remotes(repo))
-    if (!f) throw new Error('无法识别远程 Forge')
-    return compareGitHubReview(f, store.settings.forge?.githubToken ?? '', number, await review.get(repo, sessionId))
-  })
-  ipcMain.handle('forge:previewComment', async (_e, repo: string, req: GitHubCommentRequest) => {
-    const forge = detectForge(await git.remotes(repo))
+  ipcMain.handle('forge:compareReview', async (_e, repo: string, sessionId: string, number: number): Promise<ForgeReviewComparison> => {
+    const forge = await findForge(repo)
     if (!forge) throw new Error('无法识别远程 Forge')
-    return previewGitHubComment(forge, store.settings.forge?.githubToken ?? '', await review.get(repo, req.sessionId), req)
+    const session = await review.get(repo, sessionId)
+    const settings = forgeSettings()
+    if (forge.kind === 'gitlab') return compareGitLabReview(forge, settings, number, session)
+    return { ...await compareGitHubReview(forge, settings.githubToken, number, session), kind: 'github' }
   })
-  ipcMain.handle('forge:publishComment', async (_e, repo: string, req: GitHubCommentRequest, key: string) => {
-    const forge = detectForge(await git.remotes(repo))
+  ipcMain.handle('forge:previewComment', async (_e, repo: string, req: ReviewCommentRequest) => {
+    const forge = await findForge(repo)
     if (!forge) throw new Error('无法识别远程 Forge')
-    return publishGitHubComment(forge, store.settings.forge?.githubToken ?? '', await review.get(repo, req.sessionId), req, key)
+    const session = await review.get(repo, req.sessionId)
+    const settings = forgeSettings()
+    return forge.kind === 'gitlab' ? previewGitLabComment(forge, settings, session, req) :
+      previewGitHubComment(forge, settings.githubToken, session, req)
+  })
+  ipcMain.handle('forge:publishComment', async (_e, repo: string, req: ReviewCommentRequest, key: string) => {
+    const forge = await findForge(repo)
+    if (!forge) throw new Error('无法识别远程 Forge')
+    const session = await review.get(repo, req.sessionId)
+    const settings = forgeSettings()
+    return forge.kind === 'gitlab' ? publishGitLabComment(forge, settings, session, req, key) :
+      publishGitHubComment(forge, settings.githubToken, session, req, key)
   })
   ipcMain.handle('forge:prs', async (_e, repo: string) => {
     const f = detectForge(await git.remotes(repo)); if (!f) throw new Error('无法识别远程 Forge（需要 GitHub / GitLab origin）')

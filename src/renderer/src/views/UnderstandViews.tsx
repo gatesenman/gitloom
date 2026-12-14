@@ -151,7 +151,8 @@ function CommitScopeForm({ scope, onApply }: {
 }
 
 export function SummaryView() {
-  const { active, setView, project, preset } = useApp()
+  const { active, setView, project, preset, reviewLink } = useApp()
+  const linkedId = reviewLink?.repo === active ? reviewLink.id : undefined
   const toast = useToast()
   const key = (name: string) => presetStateKey(project?.id ?? '', preset?.id ?? 'default', active ?? '', `summary.${name}`)
   const [k, setK] = usePresetState<ScopeK>(key('scope'), preset ? WORK_PRESETS[preset.id].scope : readLocal('gitloom.summary.scope', 'working'))
@@ -384,7 +385,7 @@ export function SummaryView() {
         <button className="btn btn-sm btn-ghost" onClick={() => void exportBrief('copy')} disabled={!canUseSummary} title="复制审阅一页纸到剪贴板" data-testid="us-copy-brief">复制一页纸</button>
         </div>
       </div>
-      {active && <CrossReviewPanel key={active} repo={active} projectRoot={project?.root} snapshot={canUseSummary ? res : null} saveNote={saveCrossNote}
+      {active && <CrossReviewPanel key={JSON.stringify([active, linkedId])} repo={active} linkedId={linkedId} projectRoot={project?.root} snapshot={canUseSummary ? res : null} saveNote={saveCrossNote}
         openEvidence={(session, { id, evidence }) => void openArchived(session.id, id, evidence.file, evidence.side,
           evidence.startLine, evidence.endLine, evidence.version.object)} />}
       {archived && archived.repo === active && <ArchivedPreview preview={archived.preview} close={closeArchived} />}

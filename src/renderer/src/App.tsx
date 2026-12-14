@@ -204,7 +204,7 @@ function Shell() {
                         {view !== 'branches' && view !== 'tags' && <ViewIntro key={view} id={view} />}
                         <div className="view-body">
                           {view === 'branches' && <BranchesView />}
-                          {view === 'tags' && <TagsReleaseView />}
+                          {view === 'tags' && <TagsReleaseView key={active} />}
                           {view === 'worktrees' && <WorktreesView />}
                           {view === 'stash' && <StashView />}
                         </div>
@@ -218,7 +218,7 @@ function Shell() {
                           {view === 'bisect' && <BisectView />}
                           {view === 'submodules' && <SubmodulesView />}
                           {(view === 'tools' || view === 'blame') && <ToolsView />}
-                          {view === 'forge' && <ForgeView />}
+                          {view === 'forge' && <ForgeView key={active} />}
                           {view === 'ai' && <AIView />}
                         </div>
                       </div>

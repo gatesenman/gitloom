@@ -91,6 +91,15 @@ export interface ReviewSessionSummary {
   createdAt: number
   beforeRef: string
   afterRef: string
+  origin?: 'commit-rule'
+}
+
+/** Only full, committed Git objects can identify a delivery review. */
+export function deliveryReviews(sessions: ReviewSessionSummary[], head: string, before?: string): ReviewSessionSummary[] {
+  const sha = /^[0-9a-f]{40}$/
+  if (!sha.test(head) || (before !== undefined && !sha.test(before))) return []
+  return sessions.filter((session) => session.scope.kind !== 'working' && session.scope.kind !== 'staged' &&
+    sha.test(session.beforeRef) && session.afterRef === head && (before === undefined || session.beforeRef === before))
 }
 
 export interface GitHubReviewComparison {
@@ -101,14 +110,20 @@ export interface GitHubReviewComparison {
   baseSha: string
   mergeBaseSha?: string
   version: 'match' | 'stale' | 'unverified'
+  open?: boolean
   checks?: { items: { id: number; name: string; status: string; conclusion: string | null }[]; total: number }
 }
 
 export interface ForgeReviewComparison extends GitHubReviewComparison {
   kind: 'github' | 'gitlab'
-  open?: boolean
   pipeline?: { id: number; status: string; url: string } | null
   mergeResultPipeline?: { id: number; sha: string; status: string; url: string }
+}
+
+export interface ForgeReviewLookup {
+  headSha: string
+  mergeBaseSha?: string
+  sessions: ReviewSessionSummary[]
 }
 
 export interface ReviewCommentRequest {
@@ -139,11 +154,8 @@ export interface ReviewSession extends ReviewSessionSummary {
   findings: MergedReviewFinding[]
 }
 
-export interface StartReview {
-  repo: string
-  snapshotId: string
+export type StartReview = ReviewTarget & {
   profileIds: string[]
-  includeRules: boolean
   nativeIds?: ReviewCliId[]
   models?: { profileId: string; packId?: string }[]
 }

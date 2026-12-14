@@ -1,14 +1,15 @@
 /** 日常 Git · 标签与发布：本地/远程标签、创建、推送/删除、发布说明草稿 */
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RemoteInfo, TagInfo } from '@shared/types'
-import { errMsg, git } from '../api'
+import { deliveryReviews, type ReviewSessionSummary } from '@shared/review'
+import { crossReview, errMsg, git } from '../api'
 import { useApp } from '../state'
 import { Icon } from '../components/Icon'
 import { Empty, Skeleton, Spinner, relTime, useDialog, useToast } from '../components/ui'
 import { buildReleaseNotesDraft, mergeTagPresence } from '../lib/releaseNotes'
 
 export default function TagsReleaseView() {
-  const { active, run, tick, status, setView } = useApp()
+  const { active, run, tick, status, setView, openReview } = useApp()
   const repo = active!
   const dialog = useDialog()
   const toast = useToast()
@@ -21,26 +22,38 @@ export default function TagsReleaseView() {
   const [notes, setNotes] = useState('')
   const [notesTag, setNotesTag] = useState('')
   const [busyRemote, setBusyRemote] = useState(false)
+  const reloadGeneration = useRef(0)
+  const [history, setHistory] = useState<{ repo: string; sessions: ReviewSessionSummary[] }>()
 
-  const reload = useCallback(async () => {
+  useEffect(() => {
     if (!repo) return
+    let current = true
+    void crossReview.list(repo).then((sessions) => {
+      if (current) setHistory({ repo, sessions })
+    }).catch((error) => {
+      if (current) toast('err', '无法读取审阅记录：' + errMsg(error))
+    })
+    return () => { current = false }
+  }, [repo, toast])
+
+  const reload = useCallback(async (selectedRemote = remoteName) => {
+    if (!repo) return
+    const generation = ++reloadGeneration.current
+    setRemoteTags([])
+    setBusyRemote(true)
     try {
       const [t, r] = await Promise.all([git.tags(repo), git.remotes(repo)])
+      if (generation !== reloadGeneration.current) return
       setLocalTags(t)
       setRemotes(r)
-      const rn = r.find((x) => x.name === remoteName)?.name ?? r[0]?.name ?? 'origin'
+      const rn = r.find((x) => x.name === selectedRemote)?.name ?? r[0]?.name ?? 'origin'
       setRemoteName(rn)
-      setBusyRemote(true)
-      try {
-        const rt = await git.remoteTags(repo, rn)
-        setRemoteTags(rt)
-      } catch {
-        setRemoteTags([])
-      } finally {
-        setBusyRemote(false)
-      }
+      const rt = await git.remoteTags(repo, rn)
+      if (generation === reloadGeneration.current) setRemoteTags(rt)
     } catch (e) {
-      toast('err', errMsg(e))
+      if (generation === reloadGeneration.current) toast('err', errMsg(e))
+    } finally {
+      if (generation === reloadGeneration.current) setBusyRemote(false)
     }
   }, [repo, remoteName, toast])
 
@@ -137,7 +150,10 @@ export default function TagsReleaseView() {
         </div>
         <div className="search"><Icon name="search" size={13} /><input placeholder="筛选标签名…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="tags-search" /></div>
         {remotes.length > 0 && (
-          <select value={remoteName} onChange={(e) => setRemoteName(e.target.value)} title="远程仓库" data-testid="tags-remote">
+          <select value={remoteName} onChange={(e) => {
+            setRemoteName(e.target.value)
+            void reload(e.target.value)
+          }} title="远程仓库" data-testid="tags-remote">
             {remotes.map((r) => <option key={r.name} value={r.name}>{r.name}</option>)}
           </select>
         )}
@@ -171,12 +187,31 @@ export default function TagsReleaseView() {
             <tbody>
               {rows.map((t) => {
                 const loc = localMap.get(t.name)
+                const conflict = t.localSha && t.remoteSha && t.localSha !== t.remoteSha
+                const targets = conflict
+                  ? [{ label: '本地', sha: t.localSha }, { label: '远程', sha: t.remoteSha }]
+                  : [{ label: '', sha: t.localSha || t.remoteSha }]
                 return (
                   <tr key={t.name} data-testid="tags-row">
                     <td><span className="bname"><Icon name="tag" size={13} />{t.name}</span></td>
                     <td className="muted">{presenceLabel(t.presence)}</td>
                     <td className="muted">{loc ? (loc.annotated ? '附注' : '轻量') : '—'}</td>
-                    <td><code className="muted">{(t.localSha || t.remoteSha || '').slice(0, 7)}</code></td>
+                    <td>
+                      {conflict && <b className="small">本地与远程提交不同</b>}
+                      {targets.map(({ label, sha }) => {
+                        const sessions = sha && history?.repo === repo ? deliveryReviews(history.sessions, sha) : []
+                        return <div key={label}>
+                          {label && <span className="small">{label} </span>}<code className="muted">{sha?.slice(0, 8)}</code>
+                          {!!sessions.length && <details>
+                            <summary>此提交的审阅（{sessions.length}）</summary>
+                            {sessions.map((session) => <div key={session.id}><button type="button" className="btn btn-xs"
+                              onClick={() => openReview(repo, session.id)}>
+                              {session.beforeRef.slice(0, 8)} → {session.afterRef.slice(0, 8)} · {new Date(session.createdAt).toLocaleString()}
+                            </button></div>)}
+                          </details>}
+                        </div>
+                      })}
+                    </td>
                     <td className="ellipsis">{loc?.subject || '—'}</td>
                     <td className="muted nowrap">{loc ? relTime(loc.date) : '—'}</td>
                     <td className="nowrap right">

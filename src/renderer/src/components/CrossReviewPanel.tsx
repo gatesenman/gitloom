@@ -61,7 +61,7 @@ function ForgeDeliveryCheck({ repo, session }: { repo: string; session: ReviewSe
           <p>GitHub 检查项（显示 {result.checks.items.length} / {result.checks.total}）</p>
           <ul>{result.checks.items.map((item) => <li key={item.id}>{item.name} · {item.conclusion ?? item.status}</li>)}</ul>
         </>}</div>}
-      {result.open === false && <p className="small">MR 已关闭或合并</p>}
+      {result.open === false && <p className="small">{result.kind === 'gitlab' ? 'MR' : 'PR'} 已关闭或合并</p>}
       {result.version === 'match' && result.open !== false && <ForgeCommentForm repo={repo} session={session}
         number={result.number} platform={result.kind === 'gitlab' ? 'GitLab' : 'GitHub'} />}
     </>}
@@ -112,8 +112,9 @@ function ForgeCommentForm({ repo, session, number, platform }: { repo: string; s
   </details>
 }
 
-export function CrossReviewPanel({ repo, projectRoot, snapshot, openEvidence, saveNote }: {
+export function CrossReviewPanel({ repo, linkedId, projectRoot, snapshot, openEvidence, saveNote }: {
   repo: string
+  linkedId?: string
   projectRoot?: string
   snapshot: VizResult | null
   openEvidence: (session: ReviewSession, finding: ReviewFinding) => void
@@ -121,7 +122,7 @@ export function CrossReviewPanel({ repo, projectRoot, snapshot, openEvidence, sa
 }) {
   const dialog = useDialog()
   const toast = useToast()
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(!!linkedId)
   const [sources, setSources] = useState<ReviewSource[]>([])
   const [history, setHistory] = useState<ReviewSessionSummary[]>([])
   const [clis, setClis] = useState<ReviewCliProbe[]>([])
@@ -136,7 +137,7 @@ export function CrossReviewPanel({ repo, projectRoot, snapshot, openEvidence, sa
   const [notice, setNotice] = useState('')
   const [includeRules, setIncludeRules] = useState(false)
   const [starting, setStarting] = useState(false)
-  const [sessionId, setSessionId] = useState('')
+  const [sessionId, setSessionId] = useState(linkedId ?? '')
   const [session, setSession] = useState<ReviewSession | null>(null)
   const [error, setError] = useState('')
 
@@ -170,14 +171,16 @@ export function CrossReviewPanel({ repo, projectRoot, snapshot, openEvidence, sa
     return () => { alive = false; clearTimeout(timer) }
   }, [repo, open, shownId, session?.runs.map((r) => r.attempts).join(':')])
 
+  const current = session?.id === shownId ? session : null
+  const draft = current?.origin === 'commit-rule' ? current : undefined
   const start = async () => {
-    if (!snapshot || starting) return
+    if ((!draft && !snapshot) || starting) return
     setError(''); setStarting(true)
     try {
-      remember(await crossReview.start({ repo, snapshotId: snapshot.id, profileIds: [], models, nativeIds, includeRules }))
+      const target = draft ? { sessionId: draft.id } : { snapshotId: snapshot!.id, includeRules }
+      remember(await crossReview.start({ repo, ...target, profileIds: [], models, nativeIds }))
     } catch (e) { setError(errMsg(e)) } finally { setStarting(false) }
   }
-  const current = session?.id === shownId ? session : null
   const saveWiki = async (finding: ReviewFinding) => {
     if (!projectRoot || !current) return
     const result = await dialog({ title: '记录已确认的审阅结论', message: '说明你的决定、原因或如何验证问题已解决。草稿可在「架构与知识 → Wiki」审核发布。',
@@ -227,7 +230,7 @@ export function CrossReviewPanel({ repo, projectRoot, snapshot, openEvidence, sa
     } catch (e) { setError(errMsg(e)) }
   }
 
-  return <details className="cross-review" onToggle={(e) => setOpen(e.currentTarget.open)} data-testid="cross-review">
+  return <details className="cross-review" open={open} onToggle={(e) => setOpen(e.currentTarget.open)} data-testid="cross-review">
     <summary>跨厂商交叉审阅 <span className="muted small">可选 · 固定快照</span></summary>
     {open && <div className="cross-review-content">
       {history.length > 0 && <label className="cross-review-row">审阅会话
@@ -235,11 +238,12 @@ export function CrossReviewPanel({ repo, projectRoot, snapshot, openEvidence, sa
           <option value="current">当前快照（新会话）</option>
           <option value="" disabled>选择要重开的会话</option>
           {history.map((entry) => <option key={entry.id} value={entry.id}>
-            {entry.snapshotKey === snapshot?.key ? '当前快照 · ' : '历史快照 · '}{new Date(entry.createdAt).toLocaleString()} · {rangeLabel(entry)}
+            {entry.origin === 'commit-rule' ? '提交草稿 · ' : entry.snapshotKey === snapshot?.key ? '当前快照 · ' : '历史快照 · '}
+            {new Date(entry.createdAt).toLocaleString()} · {rangeLabel(entry)}
           </option>)}
         </select>
       </label>}
-      <details open={!current || undefined} className="cross-review-setup">
+      <details open={!current || !!draft || undefined} className="cross-review-setup">
         <summary>发起新审阅</summary>
         <p className="muted small">所选模型会分别接收当前快照的文本差异，无人审核前不会修改代码或发布意见。发起前请确认可向这些服务发送代码；证据与结果会保存在本机。</p>
         <fieldset disabled={starting}>
@@ -270,12 +274,12 @@ export function CrossReviewPanel({ repo, projectRoot, snapshot, openEvidence, sa
               e.target.checked ? [...nativeIds, cli.id] : nativeIds.filter((id) => id !== cli.id))} /> {cli.name}
             {cli.version && ' ' + cli.version}{!cli.available && '（不可用）'}
           </label>) : <span className="muted small">正在探测 CLI…</span>}</div>
-          <label><input type="checkbox" checked={includeRules} onChange={(e) => setIncludeRules(e.target.checked)} /> 附带快照中 REVIEW.md 和 AGENTS.md 的 Code Review Rules</label>
+          {!draft && <label><input type="checkbox" checked={includeRules} onChange={(e) => setIncludeRules(e.target.checked)} /> 附带快照中 REVIEW.md 和 AGENTS.md 的 Code Review Rules</label>}
         </fieldset>
-        <button type="button" className="btn btn-sm btn-primary" disabled={!snapshot?.files.length || (!nativeIds.length && models.length < 2) || starting || working} onClick={() => void start()}>
-          {starting ? '正在准备固定差异…' : '审阅当前快照'}
+        <button type="button" className="btn btn-sm btn-primary" disabled={(!draft && !snapshot?.files.length) || (!nativeIds.length && models.length < 2) || starting || working} onClick={() => void start()}>
+          {starting ? '正在准备固定差异…' : draft ? '审阅固定提交 ' + draft.afterRef.slice(0, 8) : '审阅当前快照'}
         </button>
-        {!snapshot?.files.length && <span className="muted small"> 当前没有可发起审阅的改动。</span>}
+        {!draft && !snapshot?.files.length && <span className="muted small"> 当前没有可发起审阅的改动。</span>}
       </details>
       <details className="cross-review-setup">
         <summary>导出固定审阅包 / 导入报告</summary>

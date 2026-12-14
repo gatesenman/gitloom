@@ -22,7 +22,7 @@ const statusLabel = (s: EventRunRecord['status']) => STATUS_LABELS[s]
 const fmt = (t?: number | null) => t ? new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
 
 export default function EventRulesPanel() {
-  const { project } = useApp()
+  const { project, openReview } = useApp()
   const toast = useToast()
   const pid = project?.id ?? ''
   const [rules, setRules] = useState<EventRule[]>([])
@@ -133,13 +133,17 @@ export default function EventRulesPanel() {
       {adding && (
         <div className="er-form" data-testid="er-form">
           <label>触发事件
-            <select value={ev} onChange={(e) => setEv(e.target.value as TriggerEvent)} data-testid="er-event">
+            <select value={ev} onChange={(e) => {
+              const event = e.target.value as TriggerEvent
+              setEv(event)
+              if (event !== 'commit' && act === 'review') setAct('health')
+            }} data-testid="er-event">
               {EVENTS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}
             </select>
           </label>
           <label>动作
             <select value={act} onChange={(e) => setAct(e.target.value as RuleAction)} data-testid="er-action">
-              {ACTIONS.map((k) => <option key={k} value={k}>{ACTION_LABELS[k]}</option>)}
+              {ACTIONS.filter((k) => k !== 'review' || ev === 'commit').map((k) => <option key={k} value={k}>{ACTION_LABELS[k]}</option>)}
             </select>
           </label>
           <label>名称（可选）
@@ -192,6 +196,9 @@ export default function EventRulesPanel() {
                 <b>{x.title}</b>
                 {x.run && <span className="muted" title={x.run.repo}>{project?.repos.find((r) => r.path === x.run?.repo)?.rel || x.run.repo} · {ACTION_LABELS[x.run.action]}{x.run.retryOf ? ' · 重试' : ''}</span>}
                 {x.message && <span className="muted">{x.message}</span>}
+                {x.run?.reviewSessionId && <button className="btn btn-xs" type="button" onClick={() => {
+                  if (x.run?.reviewSessionId) openReview(x.run.repo, x.run.reviewSessionId)
+                }}>打开审阅草稿</button>}
                 {x.run && x.status === 'queued' && <button className="btn btn-xs" onClick={async () => {
                   try { await window.api.eventRunsCancel(pid, x.key) }
                   catch (e) { toast('err', errMsg(e)) }

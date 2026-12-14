@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { compareGitHubReview, detectForge, previewGitHubComment, publishGitHubComment } from '../src/main/forge'
-import type { ReviewFinding, ReviewSession, ReviewSessionSummary } from '../src/shared/review'
+import { deliveryReviews, type ReviewFinding, type ReviewSession, type ReviewSessionSummary } from '../src/shared/review'
 
 const base = 'a'.repeat(40)
 const head = 'b'.repeat(40)
@@ -29,6 +29,18 @@ function mockGithub(comparison = Response.json({ merge_base_commit: { sha: ances
 }
 
 describe('GitHub delivery check', () => {
+  it('looks up committed local sessions by both remote objects without fetching checks', async () => {
+    const request = mockGithub()
+    const result = await compareGitHubReview(forge, 'test-only', 42)
+    const exact = { ...review, id: 'exact', snapshotKey: 'snapshot', createdAt: 1 }
+    const otherBase = { ...exact, id: 'other', beforeRef: base }
+    const local = { ...exact, id: 'local', scope: { kind: 'working' } as const }
+    expect(deliveryReviews([exact, otherBase, local], result.headSha, result.mergeBaseSha)).toEqual([exact])
+    expect(deliveryReviews([exact, otherBase, local], result.headSha)).toEqual([exact, otherBase])
+    expect(deliveryReviews([exact], base)).toEqual([])
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
   it('matches the PR diff merge base, not the base branch tip, and reads check runs at the exact head', async () => {
     const request = mockGithub()
     const result = await compareGitHubReview(forge, 'test-only', 42, review)

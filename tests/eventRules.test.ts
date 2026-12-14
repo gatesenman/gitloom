@@ -96,6 +96,24 @@ describe('durable event actions', () => {
   })
   afterEach(async () => { await rm(dir, { recursive: true, force: true }) })
 
+  it('retries a commit review for the original persisted SHA and saves the draft link', async () => {
+    const reviewRule = makeRule({ event: 'commit', action: 'review' })
+    const commitSha = 'a'.repeat(40)
+    const request = { ...req, rules: [reviewRule], commitSha }
+    const interrupted = new EventRuns(file, async () => ({ status: 'err' }), () => {})
+    await interrupted.enqueue(request)
+    await vi.waitFor(async () => expect((await interrupted.list(req.projectId))[0]).toMatchObject({ status: 'err', commitSha }))
+    const [first] = await interrupted.list(req.projectId)
+    const execute = vi.fn().mockResolvedValue({ status: 'ok', reviewSessionId: 'draft' })
+    const restored = new EventRuns(file, execute, () => {})
+    await restored.enqueue({ ...request, commitSha: 'b'.repeat(40), retryOf: first.id })
+    await vi.waitFor(async () => expect((await restored.list(req.projectId))[0]).toMatchObject({
+      status: 'ok', reviewSessionId: 'draft', commitSha
+    }))
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ commitSha, retryOf: first.id }))
+  })
+
   it('deduplicates an event and persists cancellation, failure and explicit retry', async () => {
     let release!: (result: Omit<RuleLastRun, 'at'>) => void
     const blocked = new Promise<Omit<RuleLastRun, 'at'>>((resolve) => { release = resolve })

@@ -58,10 +58,13 @@ it('recognizes Claude JSON, Codex JSONL, Qoder JSON and ZCode Markdown variants 
 it('constructs all CLI commands without a shell or replacing baseline permissions', () => {
   for (const id of ids) {
     const { args, stdin } = buildCliCommand(id, 'review input')
-    if (id === 'zcode') expect(args.slice(-2)).toEqual(['--prompt', 'review input'])
-    else expect(stdin).toBe('review input')
+    if (id === 'zcode') {
+      expect(args.slice(-2)).toEqual(['--prompt', 'review input'])
+      expect(args).not.toContain('--browser-use')
+      expect(args).not.toContain('--no-browser-state')
+    } else expect(stdin).toBe('review input')
     expect(args).toContain(id === 'codex' ? 'read-only' : 'plan')
-    expect(args).toContain(id === 'codex' ? '--json' : '--output-format')
+    expect(args).toContain(id === 'codex' || id === 'zcode' ? '--json' : '--output-format')
     expect(() => buildCliCommand(id, '', { template: '["{default}","--permission-mode","yolo"]' })).toThrow('安全参数')
   }
   expect(buildCliCommand('codex', '', { template: '["{default}","--model","model-a"]' }).args.slice(-3)).toEqual(['--model', 'model-a', '-'])

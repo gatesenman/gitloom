@@ -304,12 +304,3 @@ export function usePersistentState<T>(key: string, initial: T): [T, (v: T | ((p:
   useEffect(() => { clearTimeout(t.current); t.current = setTimeout(() => localStorage.setItem(key, JSON.stringify(v)), 200); return () => clearTimeout(t.current) }, [key, v])
   return [v, setV]
 }
-
-/** Run async tasks with a concurrency limit; onEach reports progress. */
-export async function pool<T, R>(items: T[], limit: number, fn: (item: T, i: number) => Promise<R>, signal?: { cancelled: boolean }): Promise<(R | undefined)[]> {
-  const out: (R | undefined)[] = new Array(items.length)
-  let i = 0
-  const worker = async () => { while (i < items.length) { if (signal?.cancelled) return; const k = i++; out[k] = await fn(items[k], k) } }
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker))
-  return out
-}

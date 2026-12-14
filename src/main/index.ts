@@ -1,6 +1,8 @@
 import { createRequire } from 'module';
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, Menu, Notification, safeStorage } from 'electron'
 import { TaskService } from './tasks/service'
+import { EventRuns } from './eventRuns'
+import type { EventRunRequest } from '../shared/eventRules'
 import { TEMPLATES } from './tasks/templates'
 import type { AiTaskDef, RunTrigger } from '../shared/tasks'
 import { spawn } from 'child_process'
@@ -14,17 +16,25 @@ import { DEFAULT_IGNORE, probeRepo } from './git/discovery'
 import { buildPrompt, chat, unfence } from './ai'
 import { callProfile, listProfileModels, migrateAI, chatWithFallback, resolveCandidates } from './aiClient'
 import { VizService, type VizDeps } from './viz/service'
+import { ReviewService } from './review/service'
+import type { ReviewCliId, ReviewTarget, StartReview } from '../shared/review'
+import { NativeReview } from './review/native'
+import { importPack } from './review/packs'
+import { REPORT_LIMIT } from './review/adapters'
 import { VizPool } from './viz/pool'
 import { gitSpawn } from './viz/local'
 import type { VizRequest } from '../shared/viz'
 import { splitArgs } from './git/parse'
-import { detectForge, listPRs, createPR, listIssues } from './forge'
+import { compareGitHubReview, detectForge, listPRs, createPR, listIssues, previewGitHubComment, publishGitHubComment } from './forge'
+import type { GitHubCommentRequest } from '../shared/review'
 import type { AIAction, AppSettings, WorkspaceState, AIChatMessage, AIProfile } from '../shared/types'
 import * as wiki from './wiki'
+import { collectWikiCommits } from './wikiGit'
+import type { WikiSettings } from '../shared/wiki'
 import * as kgraph from './graph'
 import { HealthEngine, mergeReviewIntoReport } from './health'
 import type { HealthRunOptions, FindingStatus } from '../shared/health'
-import { reportToMarkdown } from '../shared/health'
+import { reportToMarkdown, SAFE_DEFAULT_CHECKS } from '../shared/health'
 import { isQuitDestroyedError } from './quitGuard'
 import { detectTools as detectExternalTools, installTool as installExternalTool, configureToolRoots } from './tools/detect'
 
@@ -116,11 +126,11 @@ function createWindow(): void {
 // Methods of GitService callable from the renderer.
 const GIT_METHODS = new Set([
   'version', 'isRepo', 'root', 'discover', 'init', 'clone', 'summary', 'status', 'stage', 'stageAll', 'unstage', 'unstageAll',
-  'discard', 'fileDiff', 'applyHunk', 'diffContents', 'commit', 'lastCommitMessage', 'log', 'commitDetail', 'reflog',
-  'branches', 'createBranch', 'checkout', 'deleteBranch', 'deleteRemoteBranch', 'renameBranch', 'setUpstream', 'merge', 'rebase',
+  'discard', 'fileDiff', 'applyHunk', 'diffContents', 'commit', 'undoLocalCommit', 'lastCommitMessage', 'log', 'commitDetail', 'reflog',
+  'branches', 'createBranch', 'checkout', 'switchBranch', 'deleteBranch', 'deleteRemoteBranch', 'renameBranch', 'setUpstream', 'merge', 'rebase',
   'cherryPick', 'revert', 'reset', 'continueOp', 'abortOp', 'resolveWith', 'conflictVersions', 'tags', 'createTag', 'deleteTag', 'remoteTags', 'pushTag', 'deleteRemoteTag',
   'remotes', 'addRemote', 'removeRemote', 'fetch', 'pull', 'push', 'worktrees', 'addWorktree', 'removeWorktree', 'pruneWorktrees',
-  'lockWorktree', 'stashes', 'stashPush', 'stashApply', 'stashDrop', 'stashFiles', 'hooks', 'readHook', 'writeHook',
+  'lockWorktree', 'stashes', 'stashPush', 'stashApply', 'stashWithRecovery', 'recoverStash', 'stashDrop', 'stashFiles', 'hooks', 'readHook', 'writeHook',
   'setHookEnabled', 'deleteHook', 'installHookTemplate', 'hookTemplates', 'ignore', 'config', 'setConfig', 'repoInfo', 'submodules',
   'buildRebasePlan', 'startInteractiveRebase', 'readRebaseTodo', 'writeRebaseTodo',
   'bisectStatus', 'bisectStart', 'bisectMark', 'bisectReset',
@@ -235,8 +245,8 @@ function registerIpc(): void {
   let vizPool: VizPool | null = null
   let localParse: VizDeps['parseMany'] | null = null
   const vizDeps: VizDeps = {
-    git: async (cwd, args, o) => { const r = await gitSpawn(cwd, args, o?.input, runner.gitPath); if (r.code !== 0 && !o?.allowFail) throw new Error(r.stderr.trim() || `git ${args[0]} 失败`); return { stdout: r.buf.toString('utf8'), ok: r.code === 0 } },
-    gitBuf: async (cwd, args, input) => (await gitSpawn(cwd, args, input, runner.gitPath)).buf,
+    git: async (cwd, args, o) => { const r = await gitSpawn(cwd, args, o?.input, runner.gitPath, o?.env); if (r.code !== 0 && !o?.allowFail) throw new Error(r.stderr.trim() || `git ${args[0]} 失败`); return { stdout: r.buf.toString('utf8'), ok: r.code === 0 } },
+    gitBuf: async (cwd, args, input, env) => (await gitSpawn(cwd, args, input, runner.gitPath, env)).buf,
     parseMany: async (items, onProgress) => {
       if (!localParse && existsSync(workerScript) && !process.env.GITLOOM_VIZ_NO_WORKER) {
         try { vizPool ??= new VizPool(workerScript, vizDir()); return await vizPool.parseMany(items, onProgress) }
@@ -247,6 +257,43 @@ function registerIpc(): void {
     }
   }
   const viz = new VizService(vizDeps)
+  const review = new ReviewService(path.join(path.dirname(store.file), 'review-sessions-v1'), viz, () => store.settings.ai,
+    callProfile, new NativeReview(() => store.settings.reviewClis ?? {}), () => store.settings.reviewPacks ?? {})
+  ipcMain.handle('review:sources', () => review.sources())
+  ipcMain.handle('review:clis', () => review.clis())
+  ipcMain.handle('review:packs', () => review.packs())
+  ipcMain.handle('review:list', (_e, repo: string) => review.list(repo))
+  ipcMain.handle('review:get', (_e, repo: string, id: string) => review.get(repo, id))
+  ipcMain.handle('review:start', (_e, req: StartReview) => review.start(req))
+  ipcMain.handle('review:retry', (_e, repo: string, id: string, profileId: string) => review.retry(repo, id, profileId))
+  ipcMain.handle('review:cancel', (_e, repo: string, id: string, profileId: string) => review.cancel(repo, id, profileId))
+  ipcMain.handle('review:evidence', (_e, repo: string, id: string, findingId: string) => review.evidence(repo, id, findingId))
+  const pickReviewFile = async (title: string, extensions: string[], maxBytes: number) => {
+    const picked = await dialog.showOpenDialog(win!, { title, properties: ['openFile'], filters: [{ name: title, extensions }] })
+    if (picked.canceled || !picked.filePaths[0]) return null
+    const file = picked.filePaths[0]
+    const handle = await fsp.open(file, 'r')
+    try {
+      const stat = await handle.stat()
+      if (!stat.isFile() || stat.size > maxBytes) throw new Error('无法导入：文件类型或大小不符合要求')
+      const buffer = Buffer.alloc(maxBytes + 1)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+      if (bytesRead > maxBytes) throw new Error('无法导入：文件超过大小限制')
+      return { file, text: buffer.toString('utf8', 0, bytesRead) }
+    } finally { await handle.close() }
+  }
+  ipcMain.handle('review:importPack', async () => {
+    const chosen = await pickReviewFile('导入自定义审阅方案包', ['md'], 64_000)
+    return chosen ? importPack(chosen.file, chosen.text) : null
+  })
+  ipcMain.handle('review:export', async (_e, req: ReviewTarget) => {
+    const picked = await dialog.showOpenDialog(win!, { title: '导出固定审阅包', properties: ['openDirectory', 'createDirectory'] })
+    return picked.canceled || !picked.filePaths[0] ? null : review.exportPackage(req, picked.filePaths[0])
+  })
+  ipcMain.handle('review:import', async (_e, req: ReviewTarget, vendor: ReviewCliId, confirmed: boolean) => {
+    const chosen = await pickReviewFile('导入审阅报告', ['json', 'jsonl', 'md', 'txt'], REPORT_LIMIT)
+    return chosen ? review.importReport(req, chosen.text, vendor, confirmed) : null
+  })
   ipcMain.handle('viz:analyze', (e, req: VizRequest, reqId?: string) => track(reqId, async (signal) => {
     let last = 0
     const slow = Number(process.env.GITLOOM_VIZ_SLOWMO ?? 0)   // e2e: make 停止 testable on tiny / cached fixtures
@@ -254,8 +301,9 @@ function registerIpc(): void {
     if (signal?.aborted) throw new Error("已取消")
     return viz.analyze(req, (p) => { const now = Date.now(); if (p.phase !== 'parse' || now - last > 120) { last = now; if (!e.sender.isDestroyed()) e.sender.send('viz:progress', { reqId, ...p }) } }, signal)
   }))
+  ipcMain.handle('viz:resume', (_e, id: string, repo: string) => viz.resume(id, repo))
   ipcMain.handle('viz:snippet', (_e, id: string, o: Parameters<VizService['snippet']>[1]) => viz.snippet(id, o))
-  ipcMain.handle('viz:patch', (_e, id: string, file: string, oldFile?: string) => viz.patch(id, file, oldFile))
+  ipcMain.handle('viz:patch', (_e, id: string, file: string, oldFile?: string, complete?: boolean) => viz.patch(id, file, oldFile, complete))
   ipcMain.handle('viz:contents', (_e, id: string, before?: string, after?: string) => viz.contents(id, before, after))
   const vizModel = (): string => { const c = resolveCandidates(store.settings.ai, 'explain')[0]; return c ? `${c.profile.name} · ${c.model || '默认'}` : '' }
   ipcMain.handle('viz:aiInfo', (_e, id?: string) => { const model = vizModel(); return { model, cached: !!(id && model && viz.aiCached(id, model)) } })
@@ -287,6 +335,21 @@ function registerIpc(): void {
     return target
   })
   ipcMain.handle('forge:detect', async (_e, repo: string) => detectForge(await git.remotes(repo)))
+  ipcMain.handle('forge:compareReview', async (_e, repo: string, sessionId: string, number: number) => {
+    const f = detectForge(await git.remotes(repo))
+    if (!f) throw new Error('无法识别远程 Forge')
+    return compareGitHubReview(f, store.settings.forge?.githubToken ?? '', number, await review.get(repo, sessionId))
+  })
+  ipcMain.handle('forge:previewComment', async (_e, repo: string, req: GitHubCommentRequest) => {
+    const forge = detectForge(await git.remotes(repo))
+    if (!forge) throw new Error('无法识别远程 Forge')
+    return previewGitHubComment(forge, store.settings.forge?.githubToken ?? '', await review.get(repo, req.sessionId), req)
+  })
+  ipcMain.handle('forge:publishComment', async (_e, repo: string, req: GitHubCommentRequest, key: string) => {
+    const forge = detectForge(await git.remotes(repo))
+    if (!forge) throw new Error('无法识别远程 Forge')
+    return publishGitHubComment(forge, store.settings.forge?.githubToken ?? '', await review.get(repo, req.sessionId), req, key)
+  })
   ipcMain.handle('forge:prs', async (_e, repo: string) => {
     const f = detectForge(await git.remotes(repo)); if (!f) throw new Error('无法识别远程 Forge（需要 GitHub / GitLab origin）')
     return listPRs(f, store.settings.forge ?? { githubToken: '', gitlabToken: '', gitlabBaseUrl: 'https://gitlab.com' })
@@ -365,19 +428,39 @@ function registerIpc(): void {
   ipcMain.handle('wiki:status', (_e, projectRoot: string, repoHint?: string) => wiki.statusOf(projectRoot, ud(), repoHint))
   ipcMain.handle('wiki:ensure', (_e, projectRoot: string) => wiki.ensureWiki(projectRoot, ud()))
   ipcMain.handle('wiki:list', (_e, projectRoot: string) => wiki.listWikiPages(projectRoot, ud()))
-  ipcMain.handle('wiki:read', (_e, projectRoot: string, rel: string) => wiki.readWikiPage(projectRoot, ud(), rel))
-  ipcMain.handle('wiki:ingest', async (_e, projectRoot: string, repo: string, limit = 10) => {
-    const commits = await git.log(repo, { limit })
-    const withFiles = []
-    for (const c of commits.slice(0, limit)) {
-      let files: string[] = []
-      try { const d = await git.commitDetail(repo, c.hash); files = (d?.files ?? []).map((f: { path: string }) => f.path) } catch { /* */ }
-      withFiles.push({ hash: c.hash, short: c.short, subject: c.subject, body: c.body, files })
+  ipcMain.handle('wiki:read', async (_e, projectRoot: string, rel: string) => {
+    const page = await wiki.readWikiPage(projectRoot, ud(), rel)
+    if (page.review) {
+      const { repo, source } = page.review
+      const diff = source.committed ? await git.raw(repo, ['--literal-pathspecs', 'diff', '--name-only', '--no-renames',
+        source.afterRef, 'HEAD', '--', source.pathAtHead]).catch(() => undefined) : undefined
+      page.review.freshness = diff?.ok ? diff.output.trim() ? 'changed' : 'current' : 'unknown'
     }
-    return wiki.ingestWiki({ projectRoot, userData: ud(), repo, commits: withFiles, ai: store.settings.ai })
+    return page
   })
+  ipcMain.handle('wiki:fromReview', async (_e, root: string, repo: string, sessionId: string, findingId: string,
+    opts: { title: string; content: string }) => {
+    const session = await review.get(repo, sessionId)
+    const finding = session.findings.find(({ primary }) => primary.id === findingId)?.primary
+    if (!finding || finding.evidence.status !== 'verified') throw new Error('审阅结论需要已验证的固定证据')
+    const { evidence } = finding
+    const file = session.files.find((item) => (evidence.side === 'before' ? item.oldPath ?? item.path : item.path) === evidence.file)
+    const patch = await review.evidence(repo, sessionId, findingId)
+    return wiki.createWikiReviewDraft(root, ud(), repo, { sessionId, findingId, evidence, patch, pathAtHead: file?.path ?? evidence.file,
+      beforeRef: session.beforeRef, afterRef: session.afterRef, committed: session.scope.kind !== 'working' && session.scope.kind !== 'staged' }, opts)
+  })
+  const ingestProjectWiki = (projectRoot: string, repo: string, limit: number, automatic: boolean) =>
+    wiki.ingestWiki({
+      projectRoot, userData: ud(), repo, automatic, ai: store.settings.ai,
+      commits: (base, known) => collectWikiCommits(git, repo, limit, base, known)
+    })
+  ipcMain.handle('wiki:ingest', (_e, projectRoot: string, repo: string, limit = 10, automatic = false) =>
+    ingestProjectWiki(projectRoot, repo, limit, automatic))
+  ipcMain.handle('wiki:readDraft', (_e, root: string, id: string) => wiki.readWikiDraft(root, ud(), id))
+  ipcMain.handle('wiki:publishDraft', (_e, root: string, id: string, opts: { title: string; content: string }) => wiki.publishWikiDraft(root, ud(), id, opts))
+  ipcMain.handle('wiki:dismissDraft', (_e, root: string, id: string) => wiki.dismissWikiDraft(root, ud(), id))
   ipcMain.handle('wiki:migrate', (_e, projectRoot: string, legacyDir: string) => wiki.migrateLegacyWiki(projectRoot, ud(), legacyDir))
-  ipcMain.handle('wiki:saveSettings', (_e, projectRoot: string, patch: Partial<wiki.WikiSettings>) => wiki.saveWikiSettings(projectRoot, ud(), patch))
+  ipcMain.handle('wiki:saveSettings', (_e, projectRoot: string, patch: Partial<WikiSettings>) => wiki.saveWikiSettings(projectRoot, ud(), patch))
   ipcMain.handle('wiki:write', (_e, projectRoot: string, opts: { rel?: string; title: string; content: string; summary?: string }) => wiki.writeWikiPage(projectRoot, ud(), opts))
   ipcMain.handle('wiki:reveal', (_e, projectRoot: string) => { const root = wiki.wikiRoot(projectRoot, ud()); shell.showItemInFolder(root); return root })
   // ── 0.6.5 knowledge graph ──
@@ -428,6 +511,23 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle('health:run', (_e, opts: HealthRunOptions) => track(opts.reqId, (signal) => health.run(opts, signal)))
+  const eventRuns = new EventRuns(path.join(ud(), 'event-runs.json'), async ({ action, repo, projectRoot }) => {
+    if (action === 'health') {
+      const report = await health.run({ repo, projectRoot: projectRoot || undefined, scope: 'working', checks: [...SAFE_DEFAULT_CHECKS] })
+      const open = report.summary.open
+      return { status: 'ok', message: open ? '体检完成，未关闭 ' + open + ' 项' : '体检完成，暂无未关闭项' }
+    }
+    if (action === 'wiki') {
+      if (!projectRoot) return { status: 'skip', message: '无项目根目录' }
+      const result = await ingestProjectWiki(projectRoot, repo, 8, true)
+      return { status: result.added ? 'ok' : 'skip', message: result.message }
+    }
+    return { status: 'ok', message: '已记录：' + path.basename(repo) }
+  }, (projectId, run) => sendToWin('eventRuns:changed', projectId, run))
+  ipcMain.handle('eventRuns:list', (_e, projectId: string) => eventRuns.list(projectId))
+  ipcMain.handle('eventRuns:enqueue', (_e, req: EventRunRequest) => eventRuns.enqueue(req))
+  ipcMain.handle('eventRuns:cancel', (_e, projectId: string, id: string) => eventRuns.cancel(projectId, id))
+  void eventRuns.start().catch((error) => console.error('[eventRuns]', error))
   ipcMain.handle('health:list', (_e, repo: string) => health.store.list(repo))
   ipcMain.handle('health:get', (_e, repo: string, id: string) => health.store.get(repo, id))
   ipcMain.handle('health:latest', (_e, repo: string) => health.store.latest(repo))
@@ -552,4 +652,3 @@ try {
 } catch (e) {
   console.warn('[gatesenman-update] bridge failed', e);
 }
-

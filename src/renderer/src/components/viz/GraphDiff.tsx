@@ -5,8 +5,9 @@ import { ReactFlow, ReactFlowProvider, MiniMap, Background, BackgroundVariant, M
 import '@xyflow/react/dist/style.css'
 import { toPng } from 'html-to-image'
 import type { DiffGraph, GNode, GEdge, EdgeKind, DiffStatus } from '@shared/viz'
+import { traceImpact } from '@shared/impact'
 import { EDGE_NOTE } from '../../lib/vizSe'
-import { autoCluster, changeCluster, changeOrder, focusGraph, searchNodes, shortestPath, tidyLabels, toMermaid, toPlantUML, viewSummary, type DiagramKind } from '../../lib/vizGraph'
+import { autoCluster, changeCluster, changeOrder, focusGraph, nodeVisibleOn, searchNodes, shortestPath, tidyLabels, toMermaid, toPlantUML, viewSummary, type DiagramKind } from '../../lib/vizGraph'
 import { absBoxes, graphSvg, sideBySideSvg, LIGHT, DARK } from '../../lib/vizSvg'
 import { layoutGraph, type Layout, type LayoutKind } from '../../lib/vizLayout'
 import { NODE_TYPES, EDGE_TYPES, nodeTypeOf, shownIn, type Pane, type VNode, type VEdge } from './VizNodes'
@@ -105,7 +106,12 @@ export const GraphDiff = forwardRef<ExportApi, GraphDiffProps>(function GraphDif
   useEffect(() => setExpanded(new Set()), [p.graph])
   // 1) focus → 2) tidy labels → 3) change-centric clustering (click a cluster to open it) → 4) safety cap
   const shown = useMemo(() => {
-    const f = tidyLabels(p.focus || p.center ? focusGraph(p.graph, p.hops, p.center ?? undefined) : p.graph)
+    let focused = p.graph
+    if (p.focus || p.center) {
+      const seeds = p.graph.nodes.filter((n) => p.center ? n.id === p.center : n.dist === 0)
+      focused = p.kind === 'impact' ? traceImpact(p.graph, seeds, p.hops) : focusGraph(p.graph, p.hops, p.center ?? undefined)
+    }
+    const f = tidyLabels(focused)
     if (!CC_KINDS.has(p.kind)) return autoCluster(f, CLUSTER_AT, expanded)
     const a = changeCluster(f, CHANGE_MAX, expanded)
     const b = autoCluster(a.graph, CLUSTER_AT, expanded)
@@ -256,13 +262,15 @@ export const GraphDiff = forwardRef<ExportApi, GraphDiffProps>(function GraphDif
     const ghost = pane === 'both' && ovSide !== 'both' ? ovSide : null
     const nodes: VNode[] = [...g.nodes].sort((a, b) => depth(a) - depth(b) || (a.id < b.id ? -1 : 1)).map((n) => {
       const b = L.boxes[n.id] ?? { x: 0, y: 0, w: 120, h: 40 }
-      const hidden = !shownIn(n.status, pane)
+      const hidden = !nodeVisibleOn(n, pane)
+      const distance = (pane === 'both' ? n.dist : n.impact?.[pane]) ?? n.dist ?? 0
+      const node = distance !== n.dist && n.impact ? { ...n, sub: distance ? `第 ${distance} 层引用方` : '改动点' } : n
       const dim = !n.group && ((!!p.search && ms.size > 0 && !ms.has(n.id)) || (!!neigh && !neigh.has(n.id)) || (!!onPath && !onPath.nodes.has(n.id)))
       return {
         id: n.id, type: nodeTypeOf(n), position: { x: b.x, y: b.y }, width: b.w, height: b.h, style: { width: b.w, height: b.h },
         ...(n.parent && by.has(n.parent) ? { parentId: n.parent } : {}), hidden, selectable: !n.group, draggable: false,
         zIndex: n.group ? 0 : 2,
-        data: { n, pane, dir: L.dir, hl: n.id === current || ms.has(n.id), sel: n.id === p.selected, dim, nav: n.id === navId || n.id === pathA, path: !!onPath?.nodes.has(n.id), gone: !!ghost && !shownIn(n.status, ghost), stale: staleSet.has(n.id), ...(p.kind === 'impact' ? { heat: Math.min(4, n.dist ?? 0) } : {}) }
+        data: { n: node, pane, dir: L.dir, hl: n.id === current || ms.has(n.id), sel: n.id === p.selected, dim, nav: n.id === navId || n.id === pathA, path: !!onPath?.nodes.has(n.id), gone: !!ghost && !nodeVisibleOn(n, ghost), stale: staleSet.has(n.id), ...(p.kind === 'impact' ? { heat: Math.min(4, distance) } : {}) }
       }
     })
     const hiddenIds = new Set(nodes.filter((n) => n.hidden).map((n) => n.id))
@@ -277,7 +285,7 @@ export const GraphDiff = forwardRef<ExportApi, GraphDiffProps>(function GraphDif
           e, pane, curve: p.kind === 'state' || p.kind === 'arch' ? 'bezier' : 'step', ...(route ? { route } : {}),
           hl: (!!neigh && neigh.has(e.source) && neigh.has(e.target) && (e.source === p.selected || e.target === p.selected)) || !!onPath?.edges.has(e.id),
           dim: (!!neigh && e.source !== p.selected && e.target !== p.selected) || (!!onPath && !onPath.edges.has(e.id)),
-          path: !!onPath?.edges.has(e.id), gone: !!ghost && !shownIn(e.status, ghost)
+          path: !!onPath?.edges.has(e.id), gone: !!ghost && (!shownIn(e.status, ghost) || [e.source, e.target].some((id) => !nodeVisibleOn(by.get(id)!, ghost)))
         }
       }
     })

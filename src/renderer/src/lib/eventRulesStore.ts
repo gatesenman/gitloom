@@ -1,10 +1,17 @@
 /** Per-project event-trigger rules (localStorage; mirrors commitHistory / wiki settings pattern). */
-import {
-  type EventRulesState, type EventRule, type RuleLastRun,
-  emptyState, normalizeState, upsertRule, toggleRule, removeRule, recordRun
-} from '@shared/eventRules'
+import { type EventRulesState, type EventRule, type EventRunRecord,
+  emptyState, normalizeState, upsertRule, toggleRule, removeRule } from '@shared/eventRules'
 
 export const STORAGE_KEY = 'gitloom.eventRules'
+
+const historyKey = (projectId: string) => `${STORAGE_KEY}.history.${projectId}`
+
+export function loadEventRuns(projectId: string): EventRunRecord[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(historyKey(projectId)) || '[]') as unknown
+    return Array.isArray(value) ? value.filter((run): run is EventRunRecord => typeof run?.id === 'string' && typeof run.repo === 'string') : []
+  } catch { return [] }
+}
 
 type All = Record<string, EventRulesState>
 
@@ -51,10 +58,6 @@ export function setRuleEnabled(projectId: string, id: string, enabled?: boolean)
 
 export function deleteRule(projectId: string, id: string): EventRulesState {
   return saveRules(projectId, removeRule(loadRules(projectId), id))
-}
-
-export function patchLastRun(projectId: string, id: string, lastRun: RuleLastRun): EventRulesState {
-  return saveRules(projectId, recordRun(loadRules(projectId), id, lastRun))
 }
 
 /** Test helper: wipe all stored rules. */

@@ -93,7 +93,7 @@ export function CommandPalette({ mode, onMode, onClose, onToggleSidebar, onToggl
     }
     list.push(
       { id: 'u-theme', group: '界面', label: theme === 'dark' ? '切换到浅色主题' : '切换到深色主题', icon: theme === 'dark' ? 'sun' : 'moon', run: () => settings && saveSettings({ ...settings, theme: theme === 'dark' ? 'light' : 'dark' }) },
-      { id: 'u-density', group: '界面', label: settings?.density === 'compact' ? '密度：切换为舒适' : '密度：切换为紧凑', icon: settings?.density === 'compact' ? 'density-comfortable' : 'density-compact', run: () => settings && saveSettings({ ...settings, density: settings.density === 'compact' ? 'comfortable' : 'compact' }) },
+      { id: 'u-density', group: '界面', label: c.density === 'compact' ? '密度：切换为舒适' : '密度：切换为紧凑', icon: c.density === 'compact' ? 'density-comfortable' : 'density-compact', run: () => c.setDensity(c.density === 'compact' ? 'comfortable' : 'compact') },
       { id: 'u-side', group: '界面', label: '收起 / 展开侧边栏', icon: 'sidebar-close', hint: ['Mod', 'B'], run: onToggleSidebar },
       { id: 'u-log', group: '界面', label: '显示 Git 命令日志', icon: 'log', run: onToggleLog }
     )

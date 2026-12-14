@@ -7,12 +7,14 @@ export const STATUS_LABEL: Record<DiffStatus, string> = { added: '新增', remov
 export const STATUS_SIGN: Record<DiffStatus, string> = { added: '+', removed: '−', modified: '~', moved: '→', unchanged: '' }
 
 export const visibleOn = (s: DiffStatus, side: Side): boolean => side === 'both' || (side === 'before' ? s !== 'added' : s !== 'removed')
+export const nodeVisibleOn = (n: GNode, side: Side): boolean =>
+  visibleOn(n.status, side) && (side === 'both' || !n.impact || n.impact[side] !== undefined)
 export const isChanged = (s: DiffStatus): boolean => s !== 'unchanged'
 
 /** nodes / edges that exist on one side (groups are kept when any child is) */
 export function sideOf(g: DiffGraph, side: Side): DiffGraph {
   if (side === 'both') return g
-  const leaf = g.nodes.filter((n) => !n.group && visibleOn(n.status, side))
+  const leaf = g.nodes.filter((n) => !n.group && nodeVisibleOn(n, side))
   const keep = new Set(leaf.map((n) => n.id))
   const byId = new Map(g.nodes.map((n) => [n.id, n]))
   for (const n of leaf) { let p = n.parent; while (p && !keep.has(p)) { keep.add(p); p = byId.get(p)?.parent } }

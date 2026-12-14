@@ -1,6 +1,6 @@
 // Workspace dashboard: all repos under the selected project/folder with status, multi-select and
 // concurrent bulk actions (fetch / pull --ff-only / push / switch / branch / stash / custom command).
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { repoHealth, healthTip } from '../lib/health'
 import type { DiscoveredRepo, RepoSummary } from '@shared/types'
 import { useApp } from '../state'
@@ -9,7 +9,8 @@ import { Empty, Resizer, Spinner, relTime, useDialog, useMenu, useToast, usePers
 import { KIND_LABEL, RepoKindIcon, StatusBadges, repoMenu, repoTitle } from '../components/RepoBits'
 import { fuzzyScore, reposUnder } from '../lib/tree'
 import { DASH_FILTERS, cardAccent, dashFilterCounts, hasNoUpstream, isOverviewClean, quickSyncTargets, shortSha, shortUpstream, summarizeBulkResults, todayTodos, type DashFilter } from '../lib/dashOverview'
-import { OP_LABEL, isDangerous, runBulk, undoBulk, type BulkOp, type BulkParams, type BulkResult } from '../ops/bulk'
+import { OP_LABEL, isDangerous, runBulk, undoBulkResult, type BulkOp, type BulkParams, type BulkResult } from '../ops/bulk'
+import { failedBulkRepos } from '../lib/bulkLogic'
 import { app, git, health } from '../api'
 import { highestSeverity, SEVERITY_LABELS, type FindingSeverity, type HealthReport } from '@shared/health'
 
@@ -17,7 +18,15 @@ const FILTERS = DASH_FILTERS
 type Filter = DashFilter
 const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
 
-interface BulkRun { op: BulkOp; label: string; repos: string[]; results: Record<string, BulkResult>; started: number; finished?: number; signal: { cancelled: boolean } }
+interface BulkRun { op: BulkOp; params: BulkParams; label: string; repos: string[]; results: Record<string, BulkResult>; started: number; finished?: number; signal: { cancelled: boolean }; recovering?: string }
+
+// Keep the active run when a user leaves the dashboard to fix a failed repository.
+const bulkRuns = new Map<string, BulkRun>()
+const bulkListeners = new Set<() => void>()
+function subscribeBulk(listener: () => void) {
+  bulkListeners.add(listener)
+  return () => { bulkListeners.delete(listener) }
+}
 
 export default function Dashboard() {
   const ctx = useApp()
@@ -30,13 +39,22 @@ export default function Dashboard() {
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [layout, setLayout] = usePersistentState<'table' | 'cards'>('gitloom.dash.layout', 'table')
   const [logH, setLogH] = usePersistentState('gitloom.dash.logH', 220)
-  const [bulk, setBulk] = useState<BulkRun | null>(null)
+  const projectId = project?.id ?? ''
+  const getBulk = useCallback(() => bulkRuns.get(projectId) ?? null, [projectId])
+  const bulk = useSyncExternalStore(subscribeBulk, getBulk, getBulk)
+  const setBulk = useCallback((update: BulkRun | null | ((previous: BulkRun | null) => BulkRun | null)) => {
+    const next = typeof update === 'function' ? update(getBulk()) : update
+    if (next) bulkRuns.set(projectId, next)
+    else bulkRuns.delete(projectId)
+    for (const listener of bulkListeners) listener()
+  }, [projectId, getBulk])
+  const recovering = bulk?.recovering
   const [onlyFailed, setOnlyFailed] = useState(false)
   const lastClick = useRef<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewH, setViewH] = useState(500)
-  const ROW_H = settings?.density === 'compact' ? 32 : 40
+  const ROW_H = ctx.density === 'compact' ? 32 : 40
 
   const root = project?.root ?? ''
   const scoped = useMemo(() => {
@@ -68,42 +86,66 @@ export default function Dashboard() {
 
   // ---------------------------------------------------------------- bulk execution
   const startingRef = useRef(false)
-  const startBulkRef = useRef<(op: BulkOp, params: BulkParams, list: DiscoveredRepo[], slowMs?: number) => Promise<void>>(async () => undefined)
-  const start = useCallback(async (op: BulkOp, params: BulkParams, list: DiscoveredRepo[], slowMs?: number) => {
-    if (startingRef.current) return            // double-click on 全部拉取 / 推送 → one bulk run
+  const startBulkRef = useRef<(op: BulkOp, params: BulkParams, list: string[], slowMs?: number, retry?: BulkRun) => Promise<void>>(async () => undefined)
+  const execute = useCallback(async (op: BulkOp, params: BulkParams, list: string[], slowMs?: number, retry?: BulkRun) => {
+    const current = getBulk()
+    if (startingRef.current || (current && (!current.finished || current.recovering))) return
     startingRef.current = true
-    try { await startBulkRef.current(op, params, list, slowMs) } finally { startingRef.current = false }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  const startBulk = useCallback(async (op: BulkOp, params: BulkParams, list: DiscoveredRepo[], slowMs?: number) => {
+    try { await startBulkRef.current(op, params, list, slowMs, retry) } finally { startingRef.current = false }
+  }, [getBulk])
+  const start = useCallback((op: BulkOp, params: BulkParams, list: DiscoveredRepo[], slowMs?: number) => {
     const repos = list.filter((r) => r.initialized && (op === 'fetch' || op === 'command' || r.kind !== 'bare')).map((r) => r.path)
+    return execute(op, params, repos, slowMs)
+  }, [execute])
+  const startBulk = useCallback(async (op: BulkOp, params: BulkParams, repos: string[], slowMs?: number, retry?: BulkRun) => {
     if (!repos.length) { toast('info', '没有可执行的仓库'); return }
-    const run: BulkRun = { op, label: OP_LABEL[op] + (op === 'command' ? `：${params.command}` : params.branch ? `：${params.branch}` : ''), repos, results: {}, started: Date.now(), signal: { cancelled: false } }
+    const label = OP_LABEL[op] + (op === 'command' ? `：${params.command}` : params.branch ? `：${params.branch}` : '')
+    const run: BulkRun = { op, params, label, repos: retry?.repos ?? repos, results: retry?.results ?? {}, started: Date.now(), signal: { cancelled: false } }
     setBulk(run); setOnlyFailed(false)
     let pending: Record<string, BulkResult> = {}
     let raf = 0
     const flush = () => { raf = 0; const p = pending; pending = {}; setBulk((b) => (b && b.started === run.started ? { ...b, results: { ...b.results, ...p } } : b)) }
-    const results = await runBulk(op, repos, params, summaries, {
+    const results = await runBulk(op, repos, params, {
       concurrency: settings?.concurrency ?? 6, signal: run.signal, slowMs,
+      events: project ? { projectId: project.id, projectRoot: project.root, toast } : undefined,
       onUpdate: (repo, r) => { pending[repo] = r; if (!raf) raf = requestAnimationFrame(flush) }
     })
     cancelAnimationFrame(raf); flush()
-    setBulk((b) => (b && b.started === run.started ? { ...b, results, finished: Date.now() } : b))
+    setBulk((b) => (b && b.started === run.started ? { ...b, results: { ...run.results, ...results }, finished: Date.now() } : b))
     void refreshSummaries(repos)
     void ctx.refresh()
     const vals = Object.values(results)
     const ok = vals.filter((r) => r.state === 'ok').length, err = vals.filter((r) => r.state === 'err').length, skip = vals.filter((r) => r.state === 'skip').length
-    const undoable = vals.some((r) => r.state === 'ok' && r.undo)
-    toast(err ? 'err' : 'ok', `${OP_LABEL[op]}完成：成功 ${ok}${skip ? ` · 跳过 ${skip}` : ''}${err ? ` · 失败 ${err}` : ''}`, undoable ? { label: '撤销', onClick: async () => { const n = await undoBulk(results); toast('ok', `已撤销 ${n} 个仓库`); void refreshSummaries(repos); void ctx.refresh() } } : undefined)
-  }, [summaries, settings?.concurrency, refreshSummaries, toast, ctx])
+    toast(err ? 'err' : 'ok', `${retry ? '重试' : OP_LABEL[op]}完成：成功 ${ok}${skip ? ` · 跳过 ${skip}` : ''}${err ? ` · 失败 ${err}` : ''}`)
+  }, [project, settings?.concurrency, refreshSummaries, toast, ctx, setBulk])
   startBulkRef.current = startBulk
+
+  const recover = async (repo: string, result: BulkResult) => {
+    const current = getBulk()
+    if (!result.undo || startingRef.current || !current?.finished || current.recovering || current.results[repo] !== result) return
+    startingRef.current = true
+    setBulk({ ...current, recovering: repo })
+    try {
+      const message = await undoBulkResult(repo, result.undo)
+      setBulk((run) => run && { ...run, results: { ...run.results, [repo]: { ...result, message, detail: undefined, undo: undefined } } })
+      toast('ok', message)
+    } catch (error) {
+      setBulk((run) => run && { ...run, results: { ...run.results, [repo]: { ...result, message: '恢复失败', detail: String(error) } } })
+      toast('err', `恢复失败：${String(error)}`)
+    } finally {
+      setBulk((run) => run && { ...run, recovering: undefined })
+      startingRef.current = false
+      void refreshSummaries([repo])
+      void ctx.refresh()
+    }
+  }
 
   const ask = async (op: BulkOp) => {
     const n = targets.length
     const who = sel.size ? `已选的 ${n} 个仓库` : `当前列表中的全部 ${n} 个仓库`
     if (op === 'fetch' || op === 'pull') return start(op, {}, targets)
     if (op === 'push') {
-      const r = await dialog({ title: `推送 ${n} 个仓库`, message: <>将对{who}执行 <code>git push</code>。没有待推送提交或分离 HEAD 的仓库会被跳过。</>, fields: [{ name: 'up', label: '没有上游分支时自动设置上游（git push -u origin 当前分支）', type: 'checkbox', value: false }], okText: '推送' })
+      const r = await dialog({ title: `推送 ${n} 个仓库`, message: <>将对{who}执行 <code>git push</code>。没有待推送提交或分离 HEAD 的仓库会被跳过。</>, fields: [{ name: 'up', label: '没有上游分支时，推送到 origin 或唯一远端并设置上游', type: 'checkbox', value: false }], okText: '推送' })
       if (r) return start('push', { setUpstream: !!r.up }, targets)
       return
     }
@@ -118,7 +160,7 @@ export default function Dashboard() {
       return
     }
     if (op === 'stash') {
-      const r = await dialog({ title: `储藏 ${n} 个仓库的改动`, message: <>没有改动或存在冲突的仓库会被跳过。完成后可一键撤销（stash pop）。</>, fields: [{ name: 'm', label: '储藏说明', value: `GitLoom 批量储藏 ${new Date().toLocaleString('zh-CN', { hour12: false })}` }, { name: 'u', label: '包含未跟踪文件', type: 'checkbox', value: true }], okText: '储藏' })
+      const r = await dialog({ title: `储藏 ${n} 个仓库的改动`, message: <>没有可储藏改动或存在冲突的仓库会跳过。可在结果中按仓库恢复这次的改动，恢复后保留原储藏。</>, fields: [{ name: 'm', label: '储藏说明', value: `GitLoom 批量储藏 ${new Date().toLocaleString('zh-CN', { hour12: false })}` }, { name: 'u', label: '包含未跟踪文件', type: 'checkbox', value: true }], okText: '储藏' })
       if (r) return start('stash', { message: String(r.m), untracked: !!r.u }, targets)
       return
     }
@@ -319,7 +361,7 @@ export default function Dashboard() {
                       <button type="button" className="icon-btn xs" title="打开仓库" aria-label="打开仓库" onClick={() => open(r)}><Icon name="external" size={13} /></button>
                       {r.kind !== 'bare' && (
                         <button type="button" className="icon-btn xs" title="抓取" aria-label="抓取" disabled={!!running}
-                          onClick={() => { void gitApi.fetch(r.path).then(() => void refreshSummaries([r.path])) }}>
+                          onClick={() => { void ctx.run('抓取', () => gitApi.fetch(r.path), '抓取完成', r.path).then(() => void refreshSummaries([r.path])) }}>
                           <Icon name="fetch" size={13} />
                         </button>
                       )}
@@ -365,7 +407,8 @@ export default function Dashboard() {
             <div className="progress"><i style={{ width: `${(done / Math.max(1, bulk.repos.length)) * 100}%` }} /></div>
             <label className="chk"><input type="checkbox" checked={onlyFailed} onChange={(e) => setOnlyFailed(e.target.checked)} />仅显示失败</label>
             {running && <button className="btn btn-sm btn-ghost-danger" onClick={() => { bulk.signal.cancelled = true; toast('info', '正在取消剩余任务…') }}><Icon name="stop" size={13} />取消剩余</button>}
-            {!running && <button className="icon-btn xs" title="关闭结果" aria-label="关闭结果" data-testid="bulk-sync-close" onClick={() => setBulk(null)}><Icon name="x" size={13} /></button>}
+            {!running && bulkSummary.err > 0 && <button className="btn btn-sm" disabled={!!recovering} onClick={() => void execute(bulk.op, bulk.params, failedBulkRepos(bulk.repos, res), undefined, bulk)}>只重试失败</button>}
+            {!running && <button className="icon-btn xs" disabled={!!recovering} title="关闭结果" aria-label="关闭结果" data-testid="bulk-sync-close" onClick={() => setBulk(null)}><Icon name="x" size={13} /></button>}
           </div>
           {!running && (
             <div className="bl-summary-chips" data-testid="bulk-sync-chips">
@@ -384,6 +427,7 @@ export default function Dashboard() {
                   <span className="bl-repo">{rel}</span>
                   <span className="bl-msg" title={r?.detail ?? r?.message}>{r?.message ?? (r?.state === 'running' ? '执行中…' : '排队中')}</span>
                   {r?.state === 'err' && <button className="btn btn-xs" title="打开这个仓库处理" onClick={() => { ctx.setActive(p); ctx.setView('changes') }}>去处理</button>}
+                  {r?.undo && !running && <button className="btn btn-xs" disabled={!!recovering} onClick={() => void recover(p, r)}>{recovering === p ? '恢复中…' : r.undo.kind === 'stash' ? '恢复原储藏' : '切回原分支'}</button>}
                   {r?.ms !== undefined && <span className="bl-ms">{r.ms}ms</span>}
                 </div>
               )

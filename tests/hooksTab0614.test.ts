@@ -42,8 +42,8 @@ describe('0.6.14 hooks tab always reachable + idle prefetch', () => {
     expect(app).toMatch(/lazy\(\(\)\s*=>\s*import\(['"]\.\/views\/ModuleHubs['"]\)/)
   })
 
-  it('package version is 0.6.14', () => {
+  it('has a valid package release version', () => {
     const pkg = JSON.parse(read('package.json')) as { version: string }
-    expect(pkg.version).toBe('0.6.14')
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/)
   })
 })

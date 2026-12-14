@@ -30,4 +30,22 @@ describe('0.6.9 审阅一页纸', () => {
   it('reviewBriefFilename is safe', () => {
     expect(reviewBriefFilename('my repo!')).toMatch(/^审阅一页纸-my_repo_-\d{8}\.md$/)
   })
+
+  it('exports viewed files and unresolved notes with the version they refer to', () => {
+    const md = buildReviewBrief(sum, {
+      review: {
+        beforeRef: 'base', afterRef: 'current', viewedPaths: ['a.ts'],
+        notes: [{
+          path: 'old.ts', revision: 'previous-file-change', beforeRef: 'base', afterRef: 'old',
+          side: 'before', line: 7, text: 'Check <input>.\nRerun [smoke](link).'
+        }]
+      }
+    })
+    expect(md).toContain('- [x] `a.ts`')
+    expect(md).toContain('- [ ] `b.ts`')
+    expect(md).toContain('已读文件 **1 / 2**')
+    expect(md).toContain('`base` → `current`')
+    expect(md).toContain('`old.ts:7`（改动前） · `base` → `old`')
+    expect(md).toContain('  > Check &lt;input&gt;.\n  > Rerun \\[smoke\\]\\(link\\).')
+  })
 })

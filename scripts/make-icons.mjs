@@ -1,4 +1,4 @@
-// Render build/logo.svg into PNG / ICO / ICNS for all platforms.
+// Render the application logo into PNG / ICO / ICNS for all platforms.
 import { Resvg } from '@resvg/resvg-js'
 import pngToIco from 'png-to-ico'
 import { readFileSync, writeFileSync, mkdirSync } from 'fs'
@@ -6,7 +6,7 @@ import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const svg = readFileSync(join(root, 'build/logo.svg'), 'utf8')
+const svg = readFileSync(join(root, 'src/renderer/src/assets/logo.svg'), 'utf8')
 const render = (size) => new Resvg(svg, { fitTo: { mode: 'width', value: size } }).render().asPng()
 
 mkdirSync(join(root, 'build/icons'), { recursive: true })

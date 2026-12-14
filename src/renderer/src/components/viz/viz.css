@@ -262,6 +262,10 @@ svg.sq { display: block; font-family: var(--font-ui); }
 .vp-sub { font-size: var(--fs-xs); color: var(--muted); margin-top: -4px; }
 .vp-locs { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-xs); }
 .vp-locs > div { display: flex; gap: 8px; min-width: 0; } .vp-locs .mono { font-family: var(--font-mono); color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vp-locs .link { padding: 0; text-align: start; }
+.vp-rel-row { display: flex; align-items: center; gap: 4px; }
+.vp-rel-row .vp-rel { flex: 1; min-width: 0; }
+.vp-rel-row .btn { flex-shrink: 0; }
 .vp-k { color: var(--faint); flex-shrink: 0; width: 44px; font-size: var(--fs-xs); }
 .vp-note { display: flex; gap: 8px; font-size: var(--fs-xs); }
 .vp-note code, .vp-note pre { font-family: var(--font-mono); color: var(--del); white-space: pre-wrap; margin: 0; word-break: break-all; }

@@ -24,6 +24,7 @@ export const git = {
   applyHunk: (r: string, f: string, h: number, action: 'stage' | 'unstage' | 'discard', lines?: number[]) => call<void>('applyHunk', r, f, h, action, lines),
   diffContents: (r: string, f: string, src: DiffSource, orig?: string) => call<DiffContents>('diffContents', r, f, src, orig),
   commit: (r: string, msg: string, o: { amend?: boolean; signoff?: boolean; noVerify?: boolean }) => call<string>('commit', r, msg, o),
+  undoLocalCommit: (r: string, expected: { sha: string; parent: string; branch: string }) => call<void>('undoLocalCommit', r, expected),
   lastCommitMessage: (r: string) => call<string>('lastCommitMessage', r),
   log: (r: string, o: { limit?: number; all?: boolean; grep?: string; file?: string; ref?: string; range?: string } = {}) => call<CommitInfo[]>('log', r, o),
   commitDetail: (r: string, sha: string) => call<CommitDetail>('commitDetail', r, sha),
@@ -31,6 +32,7 @@ export const git = {
   branches: (r: string) => call<BranchInfo[]>('branches', r),
   createBranch: (r: string, name: string, start?: string, checkout = true) => call<void>('createBranch', r, name, start, checkout),
   checkout: (r: string, ref: string) => call<void>('checkout', r, ref),
+  switchBranch: (r: string, name: string, track?: string) => call<void>('switchBranch', r, name, track),
   deleteBranch: (r: string, n: string, force = false) => call<void>('deleteBranch', r, n, force),
   deleteRemoteBranch: (r: string, remote: string, n: string) => call<void>('deleteRemoteBranch', r, remote, n),
   renameBranch: (r: string, a: string, b: string) => call<void>('renameBranch', r, a, b),
@@ -63,6 +65,8 @@ export const git = {
   stashes: (r: string) => call<StashInfo[]>('stashes', r),
   stashPush: (r: string, msg: string, o: { includeUntracked?: boolean; keepIndex?: boolean; staged?: boolean }) => call<void>('stashPush', r, msg, o),
   stashApply: (r: string, i: number, pop = false) => call<void>('stashApply', r, i, pop),
+  stashWithRecovery: (r: string, message: string, includeUntracked: boolean) => call<string | null>('stashWithRecovery', r, message, includeUntracked),
+  recoverStash: (r: string, sha: string) => call<void>('recoverStash', r, sha),
   stashDrop: (r: string, i: number) => call<void>('stashDrop', r, i),
   stashFiles: (r: string, i: number) => call<{ path: string; status: string }[]>('stashFiles', r, i),
   hooks: (r: string) => call<{ dir: string; hooksPath: string | null; hooks: HookInfo[] }>('hooks', r),
@@ -150,6 +154,7 @@ export const app = {
   aiChat: (messages: import('@shared/types').AIChatMessage[], repo?: string, onDelta?: (full: string) => void, signal?: AbortSignal) =>
     withStream((reqId) => window.api.aiChat(messages, repo, reqId) as Promise<string>, onDelta, signal),
   forgeDetect: (repo: string) => window.api.forgeDetect(repo) as Promise<import('@shared/types').ForgeRemote | null>,
+  forgeCompareReview: (repo: string, sessionId: string, number: number) => window.api.forgeCompareReview(repo, sessionId, number),
   forgePRs: (repo: string) => window.api.forgePRs(repo) as Promise<import('@shared/types').ForgePR[]>,
   forgeIssues: (repo: string) => window.api.forgeIssues(repo) as Promise<import('@shared/types').ForgeIssue[]>,
   forgeCreatePR: (repo: string, input: { title: string; body?: string; head: string; base: string; draft?: boolean }) => window.api.forgeCreatePR(repo, input) as Promise<import('@shared/types').ForgePR>
@@ -177,6 +182,7 @@ async function withProgress<T>(call: (reqId: string) => Promise<T>, onProgress?:
 export const viz = {
   analyze: (req: import('@shared/viz').VizRequest, onProgress?: (p: VizProgressEvent) => void, signal?: AbortSignal) =>
     withProgress((reqId) => window.api.vizAnalyze(req, reqId) as Promise<import('@shared/viz').VizResult>, onProgress, signal),
+  resume: (id: string, repo: string) => window.api.vizResume(id, repo),
   ai: (id: string, onProgress?: (p: VizProgressEvent) => void, signal?: AbortSignal) =>
     withProgress((reqId) => window.api.vizAI(id, reqId) as Promise<import('@shared/viz').VizAIResult & { cached?: boolean; attempts?: number }>, onProgress, signal),
   tour: (id: string, question: string, onProgress?: (p: VizProgressEvent) => void, signal?: AbortSignal) =>
@@ -184,8 +190,24 @@ export const viz = {
   aiInfo: (id?: string) => window.api.vizAIInfo(id),
   snippet: (id: string, o: { before?: { file: string; line: number; endLine?: number }; after?: { file: string; line: number; endLine?: number } }) => window.api.vizSnippet(id, o) as Promise<Snip>,
   contents: (id: string, before?: string, after?: string) => window.api.vizContents(id, before, after),
-  patch: (id: string, file: string, oldFile?: string) => window.api.vizPatch(id, file, oldFile),
+  patch: (id: string, file: string, oldFile?: string, complete?: boolean) => window.api.vizPatch(id, file, oldFile, complete),
   save: (name: string, data: string, encoding?: 'utf8' | 'base64') => window.api.vizSave(name, data, encoding)
+}
+
+export const crossReview = {
+  sources: () => window.api.reviewSources(),
+  clis: () => window.api.reviewClis(),
+  packs: () => window.api.reviewPacks(),
+  importPack: () => window.api.reviewImportPack(),
+  exportPackage: (req: import('@shared/review').ReviewTarget) => window.api.reviewExport(req),
+  importReport: (req: import('@shared/review').ReviewTarget, vendor: import('@shared/review').ReviewCliId, confirmed: boolean) =>
+    window.api.reviewImport(req, vendor, confirmed),
+  list: (repo: string) => window.api.reviewList(repo),
+  get: (repo: string, id: string) => window.api.reviewGet(repo, id),
+  start: (req: import('@shared/review').StartReview) => window.api.reviewStart(req),
+  retry: (repo: string, id: string, profileId: string) => window.api.reviewRetry(repo, id, profileId),
+  cancel: (repo: string, id: string, profileId: string) => window.api.reviewCancel(repo, id, profileId),
+  evidence: (repo: string, id: string, findingId: string) => window.api.reviewEvidence(repo, id, findingId)
 }
 
 export function errMsg(e: unknown): string {

@@ -2,7 +2,7 @@
 import type { VizResult, GNode, MapFile, DiffStatus } from '@shared/viz'
 
 export type Confidence = 'high' | 'medium' | 'low'
-export interface Evidence { file: string; line?: number; note?: string }
+export interface Evidence { file: string; line?: number; side?: 'before' | 'after'; note?: string }
 export interface Claim { text: string; evidence: Evidence[]; confidence: Confidence }
 export interface AffectedModule { id: string; name: string; layer: string; status: DiffStatus; files: string[]; changed: number; blast: number; evidence: Evidence[] }
 export interface RiskHint { id: string; level: '高' | '中' | '低'; title: string; detail: string; evidence: Evidence[]; confidence: Confidence }
@@ -69,14 +69,20 @@ export function buildSummary(r: VizResult): ChangeSummary {
   return { stats, headline, modules, risks, files }
 }
 
-export function riskHints(files: FileRow[], stats: ChangeSummary['stats'], r: Pick<VizResult, 'map'>): RiskHint[] {
+export function riskHints(files: FileRow[], stats: ChangeSummary['stats'], r: Partial<Pick<VizResult, 'map' | 'calls'>>): RiskHint[] {
   const out: RiskHint[] = []
   const hubs = files.filter((f) => f.hub && f.status !== 'added')
   if (hubs.length) out.push({ id: 'hub', level: '高', title: `改了 ${hubs.length} 个核心文件`, detail: '这些文件被很多文件引用，出错影响面大，建议重点审查并补测试。', evidence: hubs.slice(0, 5).map((f) => ({ file: f.path, note: `被 ${f.blast} 个文件间接引用` })), confidence: 'high' })
   const wide = files.filter((f) => !f.hub && f.blast >= 10)
   if (wide.length) out.push({ id: 'blast', level: '中', title: `${wide.length} 个文件影响面较广`, detail: '每个文件都有 10 个以上的直接或间接引用方。', evidence: wide.slice(0, 5).map((f) => ({ file: f.path, note: `影响 ${f.blast} 个文件` })), confidence: 'high' })
   const removedFns = files.filter((f) => (f.fns?.[1] ?? 0) > 0 && f.importers.length > 0)
-  if (removedFns.length) out.push({ id: 'removed-api', level: '高', title: '删除了仍被引用文件中的函数', detail: '被删除的函数如果仍被调用，会导致运行出错。', evidence: removedFns.slice(0, 5).map((f) => ({ file: f.path, note: `删除 ${f.fns![1]} 个函数；引用方如 ${f.importers[0]}` })), confidence: 'medium' })
+  if (removedFns.length) {
+    const removed = r.calls?.nodes.filter((n) => !n.group && n.status === 'removed' && n.before) ?? []
+    out.push({ id: 'removed-api', level: '高', title: '删除了仍被引用文件中的函数', detail: '被删除的函数如果仍被调用，会导致运行出错。', evidence: removedFns.slice(0, 5).map((f) => {
+      const loc = removed.find((n) => n.before?.file === (f.oldPath ?? f.path))?.before
+      return { file: loc?.file ?? f.path, line: loc?.line, side: 'before', note: `删除 ${f.fns![1]} 个函数，引用方如 ${f.importers[0]}` }
+    }), confidence: 'medium' })
+  }
   const src = files.filter((f) => !TEST_RE.test(f.path) && !CFG_RE.test(f.path) && f.status !== 'removed')
   const tests = files.filter((f) => TEST_RE.test(f.path))
   if (src.length >= 1 && tests.length === 0 && stats.add + stats.del > 20) out.push({ id: 'no-tests', level: '中', title: '改了代码但没有改测试', detail: '本次没有任何测试文件改动，建议确认已有测试能覆盖。', evidence: src.slice(0, 3).map((f) => ({ file: f.path })), confidence: 'medium' })

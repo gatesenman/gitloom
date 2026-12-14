@@ -1,4 +1,4 @@
-/** Wiki Lint：孤儿页 / 空 index → info 发现 */
+/** Inspect the Wiki index and Git sources of published topics. */
 import { createHash } from 'crypto'
 import { promises as fsp, existsSync } from 'fs'
 import * as path from 'path'
@@ -25,7 +25,7 @@ export async function wikiLintFindings(wikiRoot: string, repo?: string): Promise
         title: 'Wiki index 几乎为空',
         detail: 'index.md 尚无有效页面条目，可先吸收提交或手动添加页面。',
         evidence: { path: 'index.md', line: 1 },
-        fix: '在架构与知识页执行「吸收最近提交」，或编辑 index.md。',
+        fix: '在架构与知识页执行「吸收 Git 提交」，或编辑 index.md。',
         source: 'wiki',
         confidence: 'high',
         status: 'open',
@@ -55,6 +55,26 @@ export async function wikiLintFindings(wikiRoot: string, repo?: string): Promise
     linked.add('pages/' + t + '.md')
   }
   for (const f of files) {
+    const topicId = /^topic-([a-f0-9]{24})\.md$/.exec(f)?.[1]
+    if (topicId) {
+      const source = `ingest-${topicId}.md`
+      const topic = await fsp.readFile(path.join(pagesDir, f), 'utf8').catch(() => '')
+      if (!files.includes(source) || !topic.includes(`](${source})`)) {
+        out.push({
+          id: fid('missing-source', f),
+          severity: 'info',
+          category: 'wiki',
+          title: `Wiki 主题缺少 Git 来源：${f}`,
+          detail: `主题应链接到 ${source}。`,
+          evidence: { path: `pages/${f}`, line: 1 },
+          fix: '核对 Git 来源页，恢复主题中的来源链接。',
+          source: 'wiki',
+          confidence: 'high',
+          status: 'open',
+          repo
+        })
+      }
+    }
     const stem = f.replace(/\.md$/i, '')
     const hit = linked.has(f) || linked.has(stem) || linked.has('pages/' + f) || linked.has('pages/' + stem)
       || [...linked].some((l) => l.endsWith(f) || l.endsWith(stem))

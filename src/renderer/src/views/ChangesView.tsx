@@ -15,7 +15,7 @@ import { abortConfirmMessage, abortLabel, canAbortOp, canContinueOp, conflictFil
 type Sel = { path: string; area: 'staged' | 'unstaged' | 'conflicted'; origPath?: string } | null
 
 export default function ChangesView() {
-  const { active, status, run, setView } = useApp()
+  const { active, status, run, setView, preset } = useApp()
   const repo = active!
   const menu = useMenu()
   const dialog = useDialog()
@@ -54,7 +54,7 @@ export default function ChangesView() {
     if (wanted) { sessionStorage.removeItem('gitloom.select'); setSel({ path: wanted.f.path, area: wanted.a, origPath: wanted.f.origPath }); const t = sessionStorage.getItem('gitloom.tab'); if (t === 'hunks' || t === 'diff') setTab(t); return }
     if (sel && all.some((x) => x.f.path === sel.path && x.a === sel.area)) return
     const same = sel && all.find((x) => x.f.path === sel.path)
-    const next = same ?? all[0]
+    const next = same ?? (preset?.id === 'git' && !status.conflicted.length ? all.find((x) => x.a === 'staged') : undefined) ?? all[0]
     setSel(next ? { path: next.f.path, area: next.a, origPath: next.f.origPath } : null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status])

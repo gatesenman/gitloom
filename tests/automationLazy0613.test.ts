@@ -42,8 +42,10 @@ describe('0.6.13 automation open stays off Knowledge/Quality chunk', () => {
     expect(mod).toMatch(/lazy\(\(\)\s*=>\s*import\(['\"]\.\/knowledge\/KnowledgeGraphPanel['\"]/)
   })
 
-  it('package version is 0.6.14', () => {
+  it('package version matches the lockfile', () => {
     const pkg = JSON.parse(read('package.json')) as { version: string }
-    expect(pkg.version).toBe('0.6.14')
+    const lock = JSON.parse(read('package-lock.json')) as { version: string; packages: Record<string, { version: string }> }
+    expect(lock.version).toBe(pkg.version)
+    expect(lock.packages[''].version).toBe(pkg.version)
   })
 })

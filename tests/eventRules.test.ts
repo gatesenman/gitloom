@@ -1,4 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mkdtemp, rm, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { EventRuns } from '../src/main/eventRuns'
+import type { EventRunRecord, EventRunRequest, RuleLastRun } from '../src/shared/eventRules'
 import {
   shouldRun, normalizeState, makeRule, fromPreset, RULE_PRESETS,
   eventFromRunLabel, hasSameCombo, upsertRule, toggleRule, emptyState, rulesForEvent
@@ -63,20 +68,63 @@ describe('eventRulesStore localStorage (mocked)', () => {
     expect(loadRules('proj-1').rules).toHaveLength(0)
   })
 
-  it('runs the shared Wiki ingest as automatic and records no-op and failed runs', async () => {
-    const { loadRules, saveRule } = await import('../src/renderer/src/lib/eventRulesStore')
+  it('queues only enabled matching rules through IPC', async () => {
+    const { saveRule } = await import('../src/renderer/src/lib/eventRulesStore')
     const { fireEventRules } = await import('../src/renderer/src/lib/eventRulesRunner')
     const rule = makeRule({ event: 'commit', action: 'wiki' })
     saveRule('project', rule)
-    const wikiIngest = vi.fn()
-      .mockResolvedValueOnce({ added: 0, message: '项目 Wiki 未开启自动更新' })
-      .mockRejectedValueOnce(new Error('无法读取 Wiki 提交范围'))
-    vi.stubGlobal('window', { api: { wikiIngest } })
+    saveRule('project', makeRule({ event: 'commit', action: 'health', enabled: false }))
+    saveRule('project', makeRule({ event: 'pull', action: 'wiki' }))
+    const eventRunsEnqueue = vi.fn()
+    vi.stubGlobal('window', { api: { eventRunsEnqueue } })
     const ctx = { projectId: 'project', projectRoot: '/project', repo: '/project/repo', event: 'commit' as const }
     await fireEventRules(ctx)
-    expect(wikiIngest).toHaveBeenCalledWith('/project', '/project/repo', 8, true)
-    expect(loadRules('project').rules[0].lastRun).toMatchObject({ status: 'skip', message: '项目 Wiki 未开启自动更新' })
-    await fireEventRules(ctx)
-    expect(loadRules('project').rules[0].lastRun).toMatchObject({ status: 'err', message: '无法读取 Wiki 提交范围' })
+    expect(eventRunsEnqueue).toHaveBeenCalledTimes(1)
+    expect(eventRunsEnqueue).toHaveBeenCalledWith({ ...ctx, rules: [rule], eventId: expect.any(String) })
+  })
+})
+
+describe('durable event actions', () => {
+  let dir: string
+  let file: string
+  const rule = makeRule({ event: 'commit', action: 'wiki' })
+  const req: EventRunRequest = { projectId: 'project', projectRoot: '/project', repo: '/project/repo',
+    event: 'commit', rules: [rule], eventId: 'commit-1' }
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'gitloom-event-runs-'))
+    file = join(dir, 'event-runs.json')
+  })
+  afterEach(async () => { await rm(dir, { recursive: true, force: true }) })
+
+  it('deduplicates an event and persists cancellation, failure and explicit retry', async () => {
+    let release!: (result: Omit<RuleLastRun, 'at'>) => void
+    const blocked = new Promise<Omit<RuleLastRun, 'at'>>((resolve) => { release = resolve })
+    const execute = vi.fn().mockReturnValueOnce(blocked).mockResolvedValue({ status: 'ok' })
+    const service = new EventRuns(file, execute, () => {})
+    await Promise.all([service.enqueue(req), service.enqueue(req)])
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1))
+    await service.enqueue({ ...req, eventId: 'commit-2' })
+    const [queued, active] = await service.list(req.projectId)
+    await service.cancel(req.projectId, queued.id)
+    release({ status: 'err', message: 'failed' })
+    await vi.waitFor(async () => expect((await service.list(req.projectId)).map((item) => item.status)).toEqual(['cancelled', 'err']))
+    await Promise.all([service.enqueue({ ...req, retryOf: active.id }), service.enqueue({ ...req, retryOf: active.id })])
+    await vi.waitFor(async () => expect((await service.list(req.projectId))[0]).toMatchObject({ status: 'ok', retryOf: active.id }))
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(await service.list('other-project')).toEqual([])
+  })
+
+  it('restores pending records and leaves an interrupted action for manual retry', async () => {
+    const job: EventRunRecord & { projectId: string; projectRoot: string } = {
+      id: 'interrupted', projectId: 'project', projectRoot: '/project', ruleId: rule.id, ruleName: rule.name,
+      event: rule.event, action: rule.action, repo: req.repo, at: 1, status: 'running'
+    }
+    await writeFile(file, JSON.stringify([job, { ...job, id: 'pending', at: 2, status: 'queued' }]))
+    const execute = vi.fn().mockResolvedValue({ status: 'skip', message: 'Wiki automation disabled' })
+    const service = new EventRuns(file, execute, () => {})
+    await service.start()
+    await vi.waitFor(async () => expect((await service.list(req.projectId)).map(({ status }) => status)).toEqual(['skip', 'err']))
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ id: 'pending', status: 'running' }))
   })
 })

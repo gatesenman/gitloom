@@ -1,7 +1,7 @@
 {
   "name": "gitloom",
   "productName": "GitLoom",
-  "version": "0.6.14",
+  "version": "0.6.15",
   "description": "GitLoom 织线 — 跨平台多仓库 Git 桌面客户端（Electron + React + TypeScript），内置 AI 助手",
   "main": "out/main/index.js",
   "author": {

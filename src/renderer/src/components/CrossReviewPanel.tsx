@@ -3,6 +3,7 @@ import { REVIEW_CLIS, reviewSourceKey, type GitHubCommentPreview, type GitHubRev
   type ReviewRun, type ReviewSession, type ReviewSessionSummary, type ReviewSeverity, type ReviewSource, type ReviewTarget, type StartReview } from '@shared/review'
 import type { VizResult } from '@shared/viz'
 import { app, crossReview, errMsg } from '../api'
+import { useDialog, useToast } from './ui'
 import './crossReview.css'
 
 const runLabel: Record<ReviewRun['status'], string> = {
@@ -100,12 +101,15 @@ function GitHubCommentForm({ repo, session, number }: { repo: string; session: R
   </details>
 }
 
-export function CrossReviewPanel({ repo, snapshot, openEvidence, saveNote }: {
+export function CrossReviewPanel({ repo, projectRoot, snapshot, openEvidence, saveNote }: {
   repo: string
+  projectRoot?: string
   snapshot: VizResult | null
   openEvidence: (session: ReviewSession, finding: ReviewFinding) => void
   saveNote: (session: ReviewSession, finding: ReviewFinding) => boolean
 }) {
+  const dialog = useDialog()
+  const toast = useToast()
   const [open, setOpen] = useState(false)
   const [sources, setSources] = useState<ReviewSource[]>([])
   const [history, setHistory] = useState<ReviewSessionSummary[]>([])
@@ -163,6 +167,16 @@ export function CrossReviewPanel({ repo, snapshot, openEvidence, saveNote }: {
     } catch (e) { setError(errMsg(e)) } finally { setStarting(false) }
   }
   const current = session?.id === shownId ? session : null
+  const saveWiki = async (finding: ReviewFinding) => {
+    if (!projectRoot || !current) return
+    const result = await dialog({ title: '记录已确认的审阅结论', message: '说明你的决定、原因或如何验证问题已解决。草稿可在「架构与知识 → Wiki」审核发布。',
+      fields: [{ name: 'title', label: '标题', value: finding.title.slice(0, 180) }, { name: 'content', label: '你的结论', type: 'textarea' }], okText: '保存草稿' })
+    if (!result) return
+    try {
+      await window.api.wikiFromReview(projectRoot, repo, current.id, finding.id, { title: String(result.title), content: String(result.content) })
+      toast('ok', '审阅结论已保存为 Wiki 待审草稿')
+    } catch (e) { toast('err', errMsg(e)) }
+  }
   const remember = (next: ReviewSession) => {
     setHistory((prior) => [next, ...prior.filter((item) => item.id !== next.id)])
     setSessionId(next.id)
@@ -268,18 +282,19 @@ export function CrossReviewPanel({ repo, snapshot, openEvidence, saveNote }: {
       {error && <p role="alert" className="err small">{error}</p>}
       {shownId && !current && !error && <p role="status" className="small">正在读取审阅会话…</p>}
       {current && <ReviewResults key={current.id} session={current} active={current.snapshotKey === snapshot?.key}
-        act={act} openEvidence={(f) => openEvidence(current, f)} saveNote={(f) => saveNote(current, f)} />}
+        act={act} openEvidence={(f) => openEvidence(current, f)} saveNote={(f) => saveNote(current, f)} saveWiki={projectRoot ? saveWiki : undefined} />}
       {current && <GitHubDeliveryCheck key={`${repo}:${current.id}`} repo={repo} session={current} />}
     </div>}
   </details>
 }
 
-function ReviewResults({ session, active, act, openEvidence, saveNote }: {
+function ReviewResults({ session, active, act, openEvidence, saveNote, saveWiki }: {
   session: ReviewSession
   active: boolean
   act: (run: ReviewRun, cancel: boolean) => Promise<void>
   openEvidence: (finding: ReviewFinding) => void
   saveNote: (finding: ReviewFinding) => boolean
+  saveWiki?: (finding: ReviewFinding) => Promise<void>
 }) {
   const [category, setCategory] = useState<'all' | MergedReviewFinding['category']>('all')
   const [source, setSource] = useState('')
@@ -357,6 +372,7 @@ function ReviewResults({ session, active, act, openEvidence, saveNote }: {
           {eligible && <button className="btn btn-xs" disabled={added.includes(group.id)} onClick={() => {
             if (saveNote(primary)) setAdded((ids) => [...ids, group.id])
           }}>{added.includes(group.id) ? '已加入待修项' : '加入待修项'}</button>}
+          {primary.evidence.status === 'verified' && saveWiki && <button className="btn btn-xs" onClick={() => void saveWiki(primary)}>记录为 Wiki 草稿</button>}
         </div>
         <details className="cross-review-coverage"><summary>来源与原始意见 · {group.findings.length} 路</summary>
           <ul>{group.findings.map((f) => <li key={f.id}>

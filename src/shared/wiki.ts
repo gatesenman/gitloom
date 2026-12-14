@@ -1,3 +1,16 @@
+import type { EvidenceAnchor } from './review'
+
+export interface WikiReviewSource {
+  sessionId: string
+  findingId: string
+  beforeRef: string
+  afterRef: string
+  committed: boolean
+  pathAtHead: string
+  evidence: EvidenceAnchor
+  patch: string
+}
+
 export interface WikiSettings {
   enabledAuto: boolean
   dailyTokenCap: number
@@ -34,6 +47,7 @@ export interface WikiPage {
   content: string
   source?: WikiSource
   sourcePath?: string
+  review?: { repo: string; source: WikiReviewSource; freshness?: 'current' | 'changed' | 'unknown' }
 }
 
 export interface WikiDraftMeta {
@@ -44,6 +58,7 @@ export interface WikiDraftMeta {
   commitCount: number
   createdAt: number
   usedAi: boolean
+  kind?: 'review'
 }
 
 export interface WikiDraft extends WikiDraftMeta {

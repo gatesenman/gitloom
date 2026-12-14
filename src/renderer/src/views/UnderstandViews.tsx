@@ -384,7 +384,7 @@ export function SummaryView() {
         <button className="btn btn-sm btn-ghost" onClick={() => void exportBrief('copy')} disabled={!canUseSummary} title="复制审阅一页纸到剪贴板" data-testid="us-copy-brief">复制一页纸</button>
         </div>
       </div>
-      {active && <CrossReviewPanel key={active} repo={active} snapshot={canUseSummary ? res : null} saveNote={saveCrossNote}
+      {active && <CrossReviewPanel key={active} repo={active} projectRoot={project?.root} snapshot={canUseSummary ? res : null} saveNote={saveCrossNote}
         openEvidence={(session, { id, evidence }) => void openArchived(session.id, id, evidence.file, evidence.side,
           evidence.startLine, evidence.endLine, evidence.version.object)} />}
       {archived && archived.repo === active && <ArchivedPreview preview={archived.preview} close={closeArchived} />}

@@ -3,7 +3,7 @@ import { createHash } from 'crypto'
 import { promises as fsp, existsSync } from 'fs'
 import * as path from 'path'
 import type { AISettings } from '../shared/types'
-import type { WikiAnswer, WikiCommit, WikiDraft, WikiIngestResult, WikiPage, WikiPageMeta, WikiSettings, WikiStatus } from '../shared/wiki'
+import type { WikiAnswer, WikiCommit, WikiDraft, WikiDraftMeta, WikiIngestResult, WikiPage, WikiPageMeta, WikiReviewSource, WikiSettings, WikiStatus } from '../shared/wiki'
 import { callWikiModel, wikiUsage } from './wikiBudget'
 import { batchId, draftMeta, factSheet, listBatches, readBatch, repoKey, ruleDraft, saveBatch, type WikiBatch } from './wikiBatch'
 import { wikiQueue, writeAtomic } from './wikiStorage'
@@ -138,12 +138,13 @@ export async function statusOf(projectRoot: string, userData: string, repoHint?:
   const exists = existsSync(path.join(root, 'index.md'))
   const settings = exists ? await readSettings(root) : { ...DEFAULT_SETTINGS }
   const batches = exists ? await listBatches(root) : []
-  const sourcePages = new Map(batches.map((b) => [b.sourcePath, {
-    path: b.sourcePath, title: `Git 来源 · ${path.basename(b.repo)}`, kind: 'source' as const,
-    summary: `${b.commitCount} 个提交 · ${new Date(b.createdAt).toLocaleDateString()}`
-  }]))
-  const pages = exists ? (await parseIndex(root)).filter((p) => !sourcePages.has(p.path)) : []
-  pages.push(...sourcePages.values())
+  const sourcePaths = new Set(batches.map((b) => b.sourcePath))
+  const sourcePages = batches.filter((b) => !b.review || b.state === 'published').map((b) => ({
+    path: b.sourcePath, title: (b.review ? '审阅来源 · ' : 'Git 来源 · ') + path.basename(b.repo), kind: 'source' as const,
+    summary: b.review ? b.review.evidence.file : `${b.commitCount} 个提交 · ${new Date(b.createdAt).toLocaleDateString()}`
+  }))
+  const pages = exists ? (await parseIndex(root)).filter((p) => !sourcePaths.has(p.path)) : []
+  pages.push(...sourcePages)
   let legacyDir: string | undefined
   for (const cand of [repoHint ? path.join(repoHint, 'docs', 'llmwiki') : '', path.join(projectRoot, 'docs', 'llmwiki')]) {
     if (cand && existsSync(cand)) { legacyDir = cand; break }
@@ -166,7 +167,7 @@ function markdownPath(root: string, rel: string): { full: string; safe: string }
 }
 
 function sourceId(rel: string): string | undefined {
-  return /^pages\/ingest-([a-f0-9]{24})\.md$/.exec(rel)?.[1]
+  return /^pages\/(?:ingest|review)-([a-f0-9]{24})\.md$/.exec(rel)?.[1]
 }
 
 export async function readWikiPage(projectRoot: string, userData: string, rel: string): Promise<WikiPage> {
@@ -174,13 +175,15 @@ export async function readWikiPage(projectRoot: string, userData: string, rel: s
   const { full, safe } = markdownPath(root, rel)
   const id = sourceId(safe)
   const batch = id ? await readBatch(root, id) : undefined
-  if (batch) return { path: safe, content: factSheet(batch), source: { repo: batch.repo, commits: batch.commits } }
+  if (batch?.sourcePath === safe) return { path: safe, content: factSheet(batch), source: batch.review ? undefined : { repo: batch.repo, commits: batch.commits },
+    review: batch.review ? { repo: batch.repo, source: batch.review } : undefined }
   const realRoot = await fsp.realpath(root)
   const realFile = await fsp.realpath(full)
   markdownPath(realRoot, path.relative(realRoot, realFile))
   const topicId = /^pages\/topic-([a-f0-9]{24})\.md$/.exec(safe)?.[1]
   const topic = topicId ? await readBatch(root, topicId) : undefined
-  return { path: safe, content: await fsp.readFile(realFile, 'utf8'), sourcePath: topic?.sourcePath }
+  return { path: safe, content: await fsp.readFile(realFile, 'utf8'), sourcePath: topic?.sourcePath,
+    review: topic?.review ? { repo: topic.repo, source: topic.review } : undefined }
 }
 
 async function appendLog(root: string, op: string, title: string, detail?: string): Promise<void> {
@@ -215,7 +218,27 @@ export interface IngestInput {
 
 async function writeGitSource(root: string, batch: WikiBatch): Promise<void> {
   await writeAtomic(path.join(root, batch.sourcePath), factSheet(batch))
-  await upsertIndexLine(root, batch.sourcePath, `Git 来源 · ${path.basename(batch.repo)}`, `${batch.commitCount} 个提交`)
+  await upsertIndexLine(root, batch.sourcePath, (batch.review ? '审阅来源 · ' : 'Git 来源 · ') + path.basename(batch.repo),
+    batch.review?.evidence.file ?? `${batch.commitCount} 个提交`)
+}
+
+export async function createWikiReviewDraft(projectRoot: string, userData: string, repo: string, source: WikiReviewSource,
+  opts: { title: string; content: string }): Promise<WikiDraftMeta> {
+  const root = wikiRoot(projectRoot, userData)
+  const title = opts.title.trim().replace(/[\r\n]+/g, ' ')
+  const body = opts.content.trim()
+  if (!title || title.length > 180 || !body || body.length > 12_000) throw new Error('请填写审阅结论的标题和正文')
+  const id = createHash('sha256').update(JSON.stringify(['review', repoKey(repo), source.sessionId, source.findingId])).digest('hex').slice(0, 24)
+  return wikiQueue(root, async () => {
+    await initWiki(root)
+    const existing = await readBatch(root, id)
+    if (existing?.state === 'published') throw new Error('这条审阅结论已经发布')
+    if (existing?.state === 'pending') return draftMeta(existing)
+    const batch: WikiBatch = { id, title, body, createdAt: Date.now(), repo, sourcePath: 'pages/review-' + id + '.md',
+      commitCount: 0, commits: [], usedAi: false, state: 'pending', review: source }
+    await saveBatch(root, batch)
+    return draftMeta(batch)
+  })
 }
 
 export async function ingestWiki(input: IngestInput): Promise<WikiIngestResult> {
@@ -228,7 +251,7 @@ export async function ingestWiki(input: IngestInput): Promise<WikiIngestResult> 
       if (!(await readSettings(root)).enabledAuto) return { ...empty, message: '项目 Wiki 未开启自动更新' }
     }
     await initWiki(root)
-    const batches = (await listBatches(root)).filter((b) => repoKey(b.repo) === repoKey(repo))
+    const batches = (await listBatches(root)).filter((b) => !b.review && repoKey(b.repo) === repoKey(repo))
     for (const batch of batches) {
       if (!existsSync(path.join(root, batch.sourcePath))) await writeGitSource(root, batch)
     }
@@ -332,7 +355,8 @@ export async function publishWikiDraft(projectRoot: string, userData: string, id
     const rel = `pages/topic-${id}.md`
     await writeGitSource(root, batch)
     const sourceName = path.posix.basename(batch.sourcePath)
-    const content = `# ${title}\n\n${opts.content.trim()}\n\n## 来源\n\n- [Git 提交记录](${sourceName})\n`
+    const label = batch.review ? '固定审阅证据' : 'Git 提交记录'
+    const content = `# ${title}\n\n${opts.content.trim()}\n\n## 来源\n\n- [${label}](${sourceName})\n`
     const published = await writePage(root, { rel, title, content })
     await saveBatch(root, { ...batch, state: 'published', publishedPath: published.path })
     return published
@@ -379,7 +403,7 @@ async function writePage(root: string, opts: WritePageOpts): Promise<{ path: str
     }
   }
   const { full, safe } = markdownPath(root, rel)
-  if (/^SCHEMA\.md$/i.test(safe) || sourceId(safe)) throw new Error('规则和 Git 来源为只读页面')
+  if (/^SCHEMA\.md$/i.test(safe) || sourceId(safe)) throw new Error('规则和来源页为只读页面')
   await fsp.mkdir(path.dirname(full), { recursive: true })
   const realRoot = await fsp.realpath(root)
   const realParent = await fsp.realpath(path.dirname(full))

@@ -25,6 +25,29 @@ export interface EventRulesState {
   rules: EventRule[]
 }
 
+export interface EventRunRecord {
+  id: string
+  ruleId: string
+  ruleName: string
+  repo: string
+  event: TriggerEvent
+  action: RuleAction
+  retryOf?: string
+  at: number
+  status: RuleRunStatus | 'queued' | 'running' | 'cancelled'
+  message?: string
+}
+
+export interface EventRunRequest {
+  projectId: string
+  projectRoot?: string | null
+  repo: string
+  rules: EventRule[]
+  event: TriggerEvent
+  eventId: string
+  retryOf?: string
+}
+
 export const EVENT_LABELS: Record<TriggerEvent, string> = {
   pull: '成功拉取后',
   push: '成功推送后',

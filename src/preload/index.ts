@@ -72,6 +72,14 @@ const api = {
   tasksRun: (id: string, trigger?: string) => ipcRenderer.invoke('tasks:run', id, trigger),
   tasksConnector: (c: unknown) => ipcRenderer.invoke('tasks:connector', c),
   onTasksChanged: (cb: (s: unknown) => void) => { const h = (_: unknown, s: unknown) => cb(s); ipcRenderer.on('tasks:changed', h); return () => { ipcRenderer.removeListener('tasks:changed', h) } },
+  eventRunsList: (projectId: string) => ipcRenderer.invoke('eventRuns:list', projectId) as Promise<import('../shared/eventRules').EventRunRecord[]>,
+  eventRunsEnqueue: (req: import('../shared/eventRules').EventRunRequest) => ipcRenderer.invoke('eventRuns:enqueue', req) as Promise<void>,
+  eventRunsCancel: (projectId: string, id: string) => ipcRenderer.invoke('eventRuns:cancel', projectId, id) as Promise<void>,
+  onEventRunsChanged: (cb: (projectId: string, run?: import('../shared/eventRules').EventRunRecord) => void) => {
+    const h = (_: unknown, projectId: string, run?: import('../shared/eventRules').EventRunRecord) => cb(projectId, run)
+    ipcRenderer.on('eventRuns:changed', h)
+    return () => { ipcRenderer.removeListener('eventRuns:changed', h) }
+  },
   vizSnippet: (id: string, o: unknown) => ipcRenderer.invoke('viz:snippet', id, o),
   vizPatch: (id: string, file: string, oldFile?: string, complete?: boolean) => ipcRenderer.invoke('viz:patch', id, file, oldFile, complete) as Promise<string>,
   vizContents: (id: string, before?: string, after?: string) => ipcRenderer.invoke('viz:contents', id, before, after) as Promise<{ original: string; modified: string }>,
@@ -86,6 +94,8 @@ const api = {
   wikiRead: (projectRoot: string, rel: string) => ipcRenderer.invoke('wiki:read', projectRoot, rel),
   wikiIngest: (projectRoot: string, repo: string, limit?: number, automatic = false) => ipcRenderer.invoke('wiki:ingest', projectRoot, repo, limit, automatic),
   wikiReadDraft: (root: string, id: string) => ipcRenderer.invoke('wiki:readDraft', root, id),
+  wikiFromReview: (root: string, repo: string, sessionId: string, findingId: string, opts: { title: string; content: string }) =>
+    ipcRenderer.invoke('wiki:fromReview', root, repo, sessionId, findingId, opts),
   wikiPublishDraft: (root: string, id: string, opts: { title: string; content: string }) => ipcRenderer.invoke('wiki:publishDraft', root, id, opts),
   wikiDismissDraft: (root: string, id: string) => ipcRenderer.invoke('wiki:dismissDraft', root, id),
   wikiMigrate: (projectRoot: string, legacyDir: string) => ipcRenderer.invoke('wiki:migrate', projectRoot, legacyDir),

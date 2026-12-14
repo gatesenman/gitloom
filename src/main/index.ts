@@ -1,6 +1,8 @@
 import { createRequire } from 'module';
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, Menu, Notification, safeStorage } from 'electron'
 import { TaskService } from './tasks/service'
+import { EventRuns } from './eventRuns'
+import type { EventRunRequest } from '../shared/eventRules'
 import { TEMPLATES } from './tasks/templates'
 import type { AiTaskDef, RunTrigger } from '../shared/tasks'
 import { spawn } from 'child_process'
@@ -32,7 +34,7 @@ import type { WikiSettings } from '../shared/wiki'
 import * as kgraph from './graph'
 import { HealthEngine, mergeReviewIntoReport } from './health'
 import type { HealthRunOptions, FindingStatus } from '../shared/health'
-import { reportToMarkdown } from '../shared/health'
+import { reportToMarkdown, SAFE_DEFAULT_CHECKS } from '../shared/health'
 import { isQuitDestroyedError } from './quitGuard'
 import { detectTools as detectExternalTools, installTool as installExternalTool, configureToolRoots } from './tools/detect'
 
@@ -426,12 +428,34 @@ function registerIpc(): void {
   ipcMain.handle('wiki:status', (_e, projectRoot: string, repoHint?: string) => wiki.statusOf(projectRoot, ud(), repoHint))
   ipcMain.handle('wiki:ensure', (_e, projectRoot: string) => wiki.ensureWiki(projectRoot, ud()))
   ipcMain.handle('wiki:list', (_e, projectRoot: string) => wiki.listWikiPages(projectRoot, ud()))
-  ipcMain.handle('wiki:read', (_e, projectRoot: string, rel: string) => wiki.readWikiPage(projectRoot, ud(), rel))
-  ipcMain.handle('wiki:ingest', (_e, projectRoot: string, repo: string, limit = 10, automatic = false) =>
+  ipcMain.handle('wiki:read', async (_e, projectRoot: string, rel: string) => {
+    const page = await wiki.readWikiPage(projectRoot, ud(), rel)
+    if (page.review) {
+      const { repo, source } = page.review
+      const diff = source.committed ? await git.raw(repo, ['--literal-pathspecs', 'diff', '--name-only', '--no-renames',
+        source.afterRef, 'HEAD', '--', source.pathAtHead]).catch(() => undefined) : undefined
+      page.review.freshness = diff?.ok ? diff.output.trim() ? 'changed' : 'current' : 'unknown'
+    }
+    return page
+  })
+  ipcMain.handle('wiki:fromReview', async (_e, root: string, repo: string, sessionId: string, findingId: string,
+    opts: { title: string; content: string }) => {
+    const session = await review.get(repo, sessionId)
+    const finding = session.findings.find(({ primary }) => primary.id === findingId)?.primary
+    if (!finding || finding.evidence.status !== 'verified') throw new Error('审阅结论需要已验证的固定证据')
+    const { evidence } = finding
+    const file = session.files.find((item) => (evidence.side === 'before' ? item.oldPath ?? item.path : item.path) === evidence.file)
+    const patch = await review.evidence(repo, sessionId, findingId)
+    return wiki.createWikiReviewDraft(root, ud(), repo, { sessionId, findingId, evidence, patch, pathAtHead: file?.path ?? evidence.file,
+      beforeRef: session.beforeRef, afterRef: session.afterRef, committed: session.scope.kind !== 'working' && session.scope.kind !== 'staged' }, opts)
+  })
+  const ingestProjectWiki = (projectRoot: string, repo: string, limit: number, automatic: boolean) =>
     wiki.ingestWiki({
       projectRoot, userData: ud(), repo, automatic, ai: store.settings.ai,
       commits: (base, known) => collectWikiCommits(git, repo, limit, base, known)
-    }))
+    })
+  ipcMain.handle('wiki:ingest', (_e, projectRoot: string, repo: string, limit = 10, automatic = false) =>
+    ingestProjectWiki(projectRoot, repo, limit, automatic))
   ipcMain.handle('wiki:readDraft', (_e, root: string, id: string) => wiki.readWikiDraft(root, ud(), id))
   ipcMain.handle('wiki:publishDraft', (_e, root: string, id: string, opts: { title: string; content: string }) => wiki.publishWikiDraft(root, ud(), id, opts))
   ipcMain.handle('wiki:dismissDraft', (_e, root: string, id: string) => wiki.dismissWikiDraft(root, ud(), id))
@@ -487,6 +511,23 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle('health:run', (_e, opts: HealthRunOptions) => track(opts.reqId, (signal) => health.run(opts, signal)))
+  const eventRuns = new EventRuns(path.join(ud(), 'event-runs.json'), async ({ action, repo, projectRoot }) => {
+    if (action === 'health') {
+      const report = await health.run({ repo, projectRoot: projectRoot || undefined, scope: 'working', checks: [...SAFE_DEFAULT_CHECKS] })
+      const open = report.summary.open
+      return { status: 'ok', message: open ? '体检完成，未关闭 ' + open + ' 项' : '体检完成，暂无未关闭项' }
+    }
+    if (action === 'wiki') {
+      if (!projectRoot) return { status: 'skip', message: '无项目根目录' }
+      const result = await ingestProjectWiki(projectRoot, repo, 8, true)
+      return { status: result.added ? 'ok' : 'skip', message: result.message }
+    }
+    return { status: 'ok', message: '已记录：' + path.basename(repo) }
+  }, (projectId, run) => sendToWin('eventRuns:changed', projectId, run))
+  ipcMain.handle('eventRuns:list', (_e, projectId: string) => eventRuns.list(projectId))
+  ipcMain.handle('eventRuns:enqueue', (_e, req: EventRunRequest) => eventRuns.enqueue(req))
+  ipcMain.handle('eventRuns:cancel', (_e, projectId: string, id: string) => eventRuns.cancel(projectId, id))
+  void eventRuns.start().catch((error) => console.error('[eventRuns]', error))
   ipcMain.handle('health:list', (_e, repo: string) => health.store.list(repo))
   ipcMain.handle('health:get', (_e, repo: string, id: string) => health.store.get(repo, id))
   ipcMain.handle('health:latest', (_e, repo: string) => health.store.latest(repo))

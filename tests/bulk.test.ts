@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runBulk } from '../src/renderer/src/ops/bulk'
 import { failedBulkRepos } from '../src/renderer/src/lib/bulkLogic'
-import { loadEventRuns, saveRule } from '../src/renderer/src/lib/eventRulesStore'
-import { fireEventRules, retryEventRule } from '../src/renderer/src/lib/eventRulesRunner'
-import { makeRule } from '../src/shared/eventRules'
+import { saveRule } from '../src/renderer/src/lib/eventRulesStore'
+import { retryEventRule } from '../src/renderer/src/lib/eventRulesRunner'
+import { makeRule, type EventRunRecord, type EventRunRequest } from '../src/shared/eventRules'
 
 const ctx = { projectId: 'p', projectRoot: '/p' }
 const opts = () => ({ concurrency: 1, signal: { cancelled: false }, onUpdate: vi.fn(), events: ctx })
@@ -23,7 +23,8 @@ describe('bulk Git events', () => {
       if (repo === '/p/b' && fail) throw new Error('remote unavailable')
       return 'done'
     })
-    vi.stubGlobal('window', { api: { git } })
+    const eventRunsEnqueue = vi.fn<(req: EventRunRequest) => Promise<void>>()
+    vi.stubGlobal('window', { api: { git, eventRunsEnqueue } })
     saveRule(ctx.projectId, makeRule({ event: op, action: 'log' }))
     const repos = ['/p/a', '/p/b']
     const first = await runBulk(op, repos, {}, opts())
@@ -32,9 +33,8 @@ describe('bulk Git events', () => {
     fail = false
     const retry = await runBulk(op, failedBulkRepos(repos, first), {}, opts())
     expect(Object.keys(retry)).toEqual(['/p/b'])
-    await fireEventRules({ ...ctx, event: 'commit', repo: null }) // drain queued rule runs
-    expect(loadEventRuns(ctx.projectId).map((r) => [r.repo, r.event, r.status])).toEqual([
-      ['/p/b', op, 'ok'], ['/p/a', op, 'ok']
+    expect(eventRunsEnqueue.mock.calls.map(([r]) => [r.repo, r.event, r.rules[0].action])).toEqual([
+      ['/p/a', op, 'log'], ['/p/b', op, 'log']
     ])
     expect(git.mock.calls.filter(([method]) => method === op).map(([, repo]) => repo)).toEqual(['/p/a', '/p/b', '/p/b'])
   })
@@ -73,14 +73,16 @@ describe('bulk Git events', () => {
   })
 
   it('retries only the failed automation action and links the new record to its error', async () => {
-    const wikiIngest = vi.fn().mockRejectedValueOnce(new Error('Wiki unavailable')).mockResolvedValue({ added: 1, message: 'saved' })
-    vi.stubGlobal('window', { api: { wikiIngest } })
-    saveRule(ctx.projectId, makeRule({ event: 'commit', action: 'wiki' }))
-    await fireEventRules({ ...ctx, repo: '/p/a', event: 'commit' })
-    const [failed] = loadEventRuns(ctx.projectId)
-    expect(failed).toMatchObject({ action: 'wiki', message: 'Wiki unavailable', status: 'err' })
+    const eventRunsEnqueue = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('window', { api: { eventRunsEnqueue } })
+    const rule = makeRule({ event: 'commit', action: 'wiki' })
+    saveRule(ctx.projectId, rule)
+    saveRule(ctx.projectId, makeRule({ event: 'commit', action: 'log' }))
+    const failed: EventRunRecord = { id: 'failed', ruleId: rule.id, ruleName: rule.name, repo: '/p/a',
+      event: 'commit', action: 'wiki', at: 1, status: 'err' }
     await retryEventRule(ctx, failed)
-    expect(loadEventRuns(ctx.projectId)[0]).toMatchObject({ repo: '/p/a', status: 'ok', retryOf: failed.id })
-    expect(wikiIngest).toHaveBeenCalledTimes(2)
+    expect(eventRunsEnqueue).toHaveBeenCalledTimes(1)
+    expect(eventRunsEnqueue).toHaveBeenCalledWith({ ...ctx, repo: '/p/a', event: 'commit',
+      eventId: failed.id, retryOf: failed.id, rules: [rule] })
   })
 })

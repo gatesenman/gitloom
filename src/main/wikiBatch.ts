@@ -1,7 +1,7 @@
 import { createHash } from 'crypto'
 import { promises as fsp } from 'fs'
 import { dirname, join, normalize, resolve, basename } from 'path'
-import type { WikiCommit, WikiDraft, WikiDraftMeta } from '../shared/wiki'
+import type { WikiCommit, WikiDraft, WikiDraftMeta, WikiReviewSource } from '../shared/wiki'
 import { isMissing, readJSON, writeAtomic } from './wikiStorage'
 
 export interface WikiBatch extends WikiDraft {
@@ -9,6 +9,7 @@ export interface WikiBatch extends WikiDraft {
   commits: WikiCommit[]
   coveredHead?: string
   publishedPath?: string
+  review?: WikiReviewSource
 }
 
 export function repoKey(repo: string): string {
@@ -44,10 +45,18 @@ export async function saveBatch(root: string, batch: WikiBatch): Promise<void> {
 
 export function draftMeta(batch: WikiBatch): WikiDraftMeta {
   const { id, title, sourcePath, repo, commitCount, createdAt, usedAi } = batch
-  return { id, title, sourcePath, repo, commitCount, createdAt, usedAi }
+  return { id, title, sourcePath, repo, commitCount, createdAt, usedAi, kind: batch.review ? 'review' : undefined }
 }
 
 export function factSheet(batch: WikiBatch): string {
+  if (batch.review) {
+    const { sessionId, findingId, beforeRef, afterRef, evidence, patch } = batch.review
+    return [
+      '# 审阅来源', '', '仓库：' + batch.repo, '审阅编号：' + sessionId, '发现编号：' + findingId,
+      '固定版本：' + beforeRef + ' → ' + afterRef, '证据：' + evidence.file + ':' + evidence.startLine + '–' + evidence.endLine +
+        (evidence.side === 'before' ? '（改动前）' : '（改动后）'), '', ...patch.split('\n').map((line) => '    ' + line)
+    ].join('\n')
+  }
   return [
     `# Git 来源 · ${basename(batch.repo)}`, '', `仓库：${batch.repo}`,
     `入库时间：${new Date(batch.createdAt).toISOString()}`, '',

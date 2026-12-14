@@ -1,20 +1,8 @@
 /** Per-project event-trigger rules (localStorage; mirrors commitHistory / wiki settings pattern). */
-import {
-  type EventRulesState, type EventRule, type RuleLastRun,
-  emptyState, normalizeState, upsertRule, toggleRule, removeRule, recordRun
-} from '@shared/eventRules'
+import { type EventRulesState, type EventRule, type EventRunRecord,
+  emptyState, normalizeState, upsertRule, toggleRule, removeRule } from '@shared/eventRules'
 
 export const STORAGE_KEY = 'gitloom.eventRules'
-
-export interface EventRunRecord extends RuleLastRun {
-  id: string
-  ruleId: string
-  ruleName: string
-  repo: string
-  event: EventRule['event']
-  action: EventRule['action']
-  retryOf?: string
-}
 
 const historyKey = (projectId: string) => `${STORAGE_KEY}.history.${projectId}`
 
@@ -70,21 +58,6 @@ export function setRuleEnabled(projectId: string, id: string, enabled?: boolean)
 
 export function deleteRule(projectId: string, id: string): EventRulesState {
   return saveRules(projectId, removeRule(loadRules(projectId), id))
-}
-
-export function patchLastRun(projectId: string, id: string, lastRun: RuleLastRun, context?: {
-  repo: string; rule: EventRule; retryOf?: string
-}): EventRulesState {
-  if (context) {
-    const { repo, rule, retryOf } = context
-    const runs = loadEventRuns(projectId)
-    const run: EventRunRecord = {
-      ...lastRun, id: `${lastRun.at}:${(Number(runs[0]?.id.split(':')[1]) || 0) + 1}`,
-      ruleId: id, ruleName: rule.name, repo, event: rule.event, action: rule.action, retryOf
-    }
-    try { localStorage.setItem(historyKey(projectId), JSON.stringify([run, ...runs].slice(0, 100))) } catch { /* quota / disabled */ }
-  }
-  return saveRules(projectId, recordRun(loadRules(projectId), id, lastRun))
 }
 
 /** Test helper: wipe all stored rules. */

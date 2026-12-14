@@ -6,7 +6,7 @@ import { projectIdOf, wikiRoot, ensureWiki, statusOf, listWikiPages, readWikiPag
 import { tmpRepo, write, commitAll } from './helpers'
 import { GitService } from '../src/main/git/service'
 import { collectWikiCommits } from '../src/main/wikiGit'
-import { dismissWikiDraft, publishWikiDraft, queryWiki, readWikiDraft } from '../src/main/wiki'
+import { createWikiReviewDraft, dismissWikiDraft, publishWikiDraft, queryWiki, readWikiDraft } from '../src/main/wiki'
 import { wikiLintFindings } from '../src/main/health/wikiLint'
 import { wikiUsage } from '../src/main/wikiBudget'
 import type { AISettings } from '../src/shared/types'
@@ -39,6 +39,28 @@ describe('project Wiki', () => {
     expect(a).toMatch(/^[a-f0-9]{16}$/)
     expect(a).toBe(b)
     expect(wikiRoot(projectRoot, userData)).toBe(path.join(userData, 'projects', a, 'wiki'))
+  })
+
+  it('keeps deduplicated review drafts out of Wiki retrieval until a person publishes', async () => {
+    const source = {
+      sessionId: 'review-session', findingId: 'finding-1', beforeRef: 'a'.repeat(40), afterRef: 'b'.repeat(40),
+      committed: true, pathAtHead: 'src/queue.ts',
+      evidence: { side: 'after' as const, file: 'src/queue.ts', startLine: 12, endLine: 13, status: 'verified' as const,
+        version: { object: 'b'.repeat(40) } },
+      patch: '+ documented scheduling invariant'
+    }
+    const opts = { title: '调度不变量', content: '已验证调度不变量，重复事件合并。' }
+    const draft = await createWikiReviewDraft(projectRoot, userData, projectRoot, source, opts)
+    expect(await createWikiReviewDraft(projectRoot, userData, projectRoot, source, opts)).toEqual(draft)
+    expect(draft.kind).toBe('review')
+    expect((await statusOf(projectRoot, userData)).pages).not.toContainEqual(expect.objectContaining({ path: draft.sourcePath }))
+    expect((await queryWiki(projectRoot, userData, '调度不变量')).hits).toHaveLength(0)
+    expect((await readWikiPage(projectRoot, userData, draft.sourcePath)).content).toContain(source.afterRef)
+    const published = await publishWikiDraft(projectRoot, userData, draft.id, opts)
+    const page = await readWikiPage(projectRoot, userData, published.path)
+    expect(page.content).toContain('固定审阅证据')
+    expect(page.review?.source).toEqual(source)
+    expect((await queryWiki(projectRoot, userData, '调度不变量')).hits).toContainEqual(expect.objectContaining({ path: published.path }))
   })
 
   it('ensureWiki creates SCHEMA/index/log/pages and settings', async () => {

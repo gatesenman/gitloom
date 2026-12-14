@@ -317,7 +317,7 @@ function WikiPanel() {
             <summary>待审草稿（{st.drafts.length}）</summary>
             <ul className="wiki-list">{st.drafts.map((item) => <li key={item.id}>
               <button className={`link ${draft?.id === item.id ? 'on' : ''}`} disabled={busy} onClick={() => void openDraft(item.id)}>{item.title}</button>
-              <div className="muted small">{item.commitCount} 个提交 · {item.usedAi ? 'AI 草稿' : '规则草稿'}</div>
+              <div className="muted small">{item.kind === 'review' ? '人工审阅结论' : item.commitCount + ' 个提交 · ' + (item.usedAi ? 'AI 草稿' : '规则草稿')}</div>
             </li>)}</ul>
           </details>}
           <ul className="wiki-list" data-testid="wiki-list">
@@ -335,25 +335,27 @@ function WikiPanel() {
               <div className="wiki-preview-h">
                 <b>{draft ? '审核草稿' : editing ? (editRel ? '编辑' : '新建') : preview?.path}</b>
                 <div className="flex1" />
-                {!editing && preview && !preview.source && preview.path !== 'SCHEMA.md' && (
+                {!editing && preview && !preview.source && !(preview.review && !preview.sourcePath) && preview.path !== 'SCHEMA.md' && (
                   <button className="btn btn-xs" onClick={() => { setEditing(true); setEditRel(preview.path); setEditBody(preview.content) }} data-testid="wiki-edit">编辑</button>
                 )}
                 {editing && (
                   <button className="btn btn-xs btn-primary" disabled={busy} onClick={() => void savePage()} data-testid="wiki-save">{draft ? '发布为主题' : '保存'}</button>
                 )}
                 {draft && <button className="btn btn-xs" disabled={busy} onClick={() => void dismissDraft()}>忽略</button>}
-                {preview?.sourcePath && <button className="btn btn-xs" onClick={() => void openPage(preview.sourcePath!)}>查看 Git 来源</button>}
+                {preview?.sourcePath && <button className="btn btn-xs" onClick={() => void openPage(preview.sourcePath!)}>查看{preview.review ? '审阅' : 'Git'}来源</button>}
                 <button className="btn btn-xs btn-ghost" onClick={() => { setPreview(null); setDraft(null); setEditing(false) }}>关闭</button>
               </div>
               {editing ? (
                 <div className="col gap" style={{ padding: 8 }}>
                   <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} placeholder="标题" data-testid="wiki-edit-title" />
                   <textarea value={editBody} onChange={(e) => setEditBody(e.target.value)} rows={16} style={{ width: '100%', fontFamily: 'var(--font-mono)', fontSize: 13 }} data-testid="wiki-edit-body" />
-                  {draft && <details><summary>核对 Git 来源</summary><WikiDraftSource root={root} path={draft.sourcePath} /></details>}
+                  {draft && <details><summary>核对{draft.kind === 'review' ? '审阅' : 'Git'}来源</summary><WikiDraftSource root={root} path={draft.sourcePath} /></details>}
                 </div>
               ) : (
                 <div className="wiki-md" tabIndex={0}>
                   {targetLine && <div className="muted small">引用位置 · 第 {targetLine} 行</div>}
+                  {preview?.review?.freshness === 'changed' && <p role="status">当前 HEAD 中的来源文件已变化，请核对结论是否仍适用。</p>}
+                  {preview?.review?.freshness === 'unknown' && <p role="status">来源为固定快照，当前 HEAD 中的文件状态无法核对。</p>}
                   {preview?.content.split(/\r?\n/).map((line, index) => {
                     const cite = wikiCitation(line)
                     return <div key={index} ref={targetLine === index + 1 ? targetRef : undefined}

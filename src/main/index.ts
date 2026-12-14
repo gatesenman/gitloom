@@ -26,7 +26,7 @@ import { gitSpawn } from './viz/local'
 import type { VizRequest } from '../shared/viz'
 import { splitArgs } from './git/parse'
 import { compareGitHubReview, detectForge, listPRs, createPR, listIssues, previewGitHubComment, publishGitHubComment } from './forge'
-import type { ForgeReviewComparison, ReviewCommentRequest } from '../shared/review'
+import { deliveryReviews, type ForgeReviewComparison, type ForgeReviewLookup, type ReviewCommentRequest } from '../shared/review'
 import { compareGitLabReview, previewGitLabComment, publishGitLabComment } from './gitlabReview'
 import type { AIAction, AppSettings, WorkspaceState, AIChatMessage, AIProfile } from '../shared/types'
 import * as wiki from './wiki'
@@ -337,7 +337,7 @@ function registerIpc(): void {
   })
   const forgeSettings = () => store.settings.forge ?? { githubToken: '', gitlabToken: '', gitlabBaseUrl: 'https://gitlab.com' }
   const findForge = async (repo: string) => detectForge(await git.remotes(repo), forgeSettings().gitlabBaseUrl)
-  ipcMain.handle('forge:detect', async (_e, repo: string) => detectForge(await git.remotes(repo)))
+  ipcMain.handle('forge:detect', (_e, repo: string) => findForge(repo))
   ipcMain.handle('forge:compareReview', async (_e, repo: string, sessionId: string, number: number): Promise<ForgeReviewComparison> => {
     const forge = await findForge(repo)
     if (!forge) throw new Error('无法识别远程 Forge')
@@ -345,6 +345,17 @@ function registerIpc(): void {
     const settings = forgeSettings()
     if (forge.kind === 'gitlab') return compareGitLabReview(forge, settings, number, session)
     return { ...await compareGitHubReview(forge, settings.githubToken, number, session), kind: 'github' }
+  })
+  ipcMain.handle('forge:findReviews', async (_e, repo: string, number: number): Promise<ForgeReviewLookup> => {
+    const forge = await findForge(repo)
+    if (!forge) throw new Error('无法识别远程 Forge')
+    const settings = forgeSettings()
+    const [version, history] = await Promise.all([
+      forge.kind === 'gitlab' ? compareGitLabReview(forge, settings, number) : compareGitHubReview(forge, settings.githubToken, number),
+      review.list(repo)
+    ])
+    const { headSha, mergeBaseSha } = version
+    return { headSha, mergeBaseSha, sessions: mergeBaseSha ? deliveryReviews(history, headSha, mergeBaseSha) : [] }
   })
   ipcMain.handle('forge:previewComment', async (_e, repo: string, req: ReviewCommentRequest) => {
     const forge = await findForge(repo)
@@ -363,16 +374,16 @@ function registerIpc(): void {
       publishGitHubComment(forge, settings.githubToken, session, req, key)
   })
   ipcMain.handle('forge:prs', async (_e, repo: string) => {
-    const f = detectForge(await git.remotes(repo)); if (!f) throw new Error('无法识别远程 Forge（需要 GitHub / GitLab origin）')
-    return listPRs(f, store.settings.forge ?? { githubToken: '', gitlabToken: '', gitlabBaseUrl: 'https://gitlab.com' })
+    const f = await findForge(repo); if (!f) throw new Error('无法识别远程 Forge（需要 GitHub / GitLab origin）')
+    return listPRs(f, forgeSettings())
   })
   ipcMain.handle('forge:issues', async (_e, repo: string) => {
-    const f = detectForge(await git.remotes(repo)); if (!f) throw new Error('无法识别远程 Forge')
-    return listIssues(f, store.settings.forge ?? { githubToken: '', gitlabToken: '', gitlabBaseUrl: 'https://gitlab.com' })
+    const f = await findForge(repo); if (!f) throw new Error('无法识别远程 Forge')
+    return listIssues(f, forgeSettings())
   })
   ipcMain.handle('forge:createPR', async (_e, repo: string, input: { title: string; body?: string; head: string; base: string; draft?: boolean }) => {
-    const f = detectForge(await git.remotes(repo)); if (!f) throw new Error('无法识别远程 Forge')
-    return createPR(f, store.settings.forge ?? { githubToken: '', gitlabToken: '', gitlabBaseUrl: 'https://gitlab.com' }, input)
+    const f = await findForge(repo); if (!f) throw new Error('无法识别远程 Forge')
+    return createPR(f, forgeSettings(), input)
   })
   const streamTo = (e: Electron.IpcMainInvokeEvent, reqId?: string) => reqId ? (delta: string) => { if (!e.sender.isDestroyed()) e.sender.send('ai:chunk', { reqId, delta }) } : undefined
   ipcMain.handle('ai:chat', (e, messages: AIChatMessage[], repo?: string, reqId?: string) => track(reqId, async (signal) => {
@@ -523,7 +534,13 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle('health:run', (_e, opts: HealthRunOptions) => track(opts.reqId, (signal) => health.run(opts, signal)))
-  const eventRuns = new EventRuns(path.join(ud(), 'event-runs.json'), async ({ action, repo, projectRoot }) => {
+  const eventRuns = new EventRuns(path.join(ud(), 'event-runs.json'), async ({ action, repo, projectRoot, commitSha }) => {
+    if (action === 'review') {
+      if (!commitSha) return { status: 'skip', message: '未收到固定提交 SHA' }
+      const draft = await review.createCommitDraft(repo, commitSha, async () =>
+        (await viz.analyze({ repo, scope: { kind: 'commit', sha: commitSha } })).id)
+      return { status: 'ok', message: '已固定提交 ' + commitSha.slice(0, 8), reviewSessionId: draft.id }
+    }
     if (action === 'health') {
       const report = await health.run({ repo, projectRoot: projectRoot || undefined, scope: 'working', checks: [...SAFE_DEFAULT_CHECKS] })
       const open = report.summary.open

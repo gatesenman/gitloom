@@ -98,7 +98,7 @@ export default function CrossChanges() {
       if (before.operation || before.conflicted.length) throw new Error('请先结束当前 Git 操作并处理冲突')
       if (!before.staged.length) throw new Error('暂存区已没有待提交改动')
       const sha = await git.commit(repo, m, {})
-      notifyGitSuccess('commit', { projectId: project?.id, projectRoot: project?.root, repo, toast })
+      notifyGitSuccess('commit', { projectId: project?.id, projectRoot: project?.root, repo, commitSha: sha, toast })
       setMsgs((x) => ({ ...x, [repo]: '' }))
       const undo = before.branch && before.headSha ? { sha, parent: before.headSha, branch: before.branch } : null
       toast('ok', `${base(repo)}：已提交 ${sha.slice(0, 7)}`, undo ? { label: '撤销提交', onClick: async () => {

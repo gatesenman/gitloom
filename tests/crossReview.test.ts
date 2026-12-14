@@ -73,6 +73,47 @@ describe('cross-vendor finding contracts', () => {
   })
 })
 
+it('reopens a local commit draft after restart and reviews its archived patch after HEAD changes', async () => {
+  const repo = tmpRepo('gitloom-commit-draft-')
+  const dir = mkdtempSync(join(tmpdir(), 'gitloom-review-archive-'))
+  dirs.push(repo, dir)
+  write(repo, 'now.ts', 'export const value = 1;\n')
+  commitAll(repo, 'initial')
+  write(repo, 'now.ts', 'export const value = 2;\n')
+  commitAll(repo, 'review this')
+  const sha = sh(repo, 'rev-parse', 'HEAD').trim()
+  write(repo, 'now.ts', 'export const value = 3;\n')
+  commitAll(repo, 'next commit')
+
+  const profiles: AIProfile[] = ['first', 'second'].map((id) => ({
+    id, name: id, preset: 'openai', protocol: 'openai', baseUrl: 'https://example.test', apiKey: 'test', model: 'gpt'
+  }))
+  const ai: AISettings = { baseUrl: '', apiKey: '', model: '', temperature: 0, language: 'zh', commitStyle: 'simple', profiles }
+  const call = vi.fn<typeof callProfile>(async (_p, messages) => {
+    const input = JSON.parse(messages[1].content)
+    expect(input.after).toBe(sha)
+    expect(input.files[0].patch).toContain('+export const value = 2;')
+    expect(input.files[0].patch).not.toContain('+export const value = 3;')
+    return output({ ...row, startLine: 1, endLine: 1 })
+  })
+  const viz = new VizService(localDeps('node_modules/tree-sitter-wasms/out', 'node_modules/web-tree-sitter/tree-sitter.wasm'))
+  const review = new ReviewService(dir, viz, () => ai, call)
+  const capture = vi.fn(async () => (await viz.analyze({ repo, scope: { kind: 'commit', sha } })).id)
+  const draft = await review.createCommitDraft(repo, sha, capture)
+  expect(draft).toMatchObject({ afterRef: sha, origin: 'commit-rule' })
+  expect(call).not.toHaveBeenCalled()
+  const restored = new ReviewService(dir, { withReviewSnapshot: vi.fn() }, () => ai, call)
+  expect(await restored.createCommitDraft(repo, sha, capture)).toEqual(draft)
+  expect(capture).toHaveBeenCalledTimes(1)
+
+  const started = await restored.start({ repo, sessionId: draft.id, profileIds: ['first', 'second'] })
+  await vi.waitFor(async () => expect((await restored.get(repo, started.id)).runs.map((run) => run.status)).toEqual(['completed', 'completed']))
+  expect((await restored.get(repo, started.id)).findings[0].primary.evidence).toMatchObject({
+    status: 'verified', version: { object: sha }
+  })
+  expect((await restored.get(repo, draft.id)).runs).toEqual([])
+})
+
 it('reviews a fixed snapshot independently, cancels and retries only failed lanes, and restores evidence and incremental results', async () => {
   const repo = tmpRepo('gitloom-cross-review-')
   const dir = mkdtempSync(join(tmpdir(), 'gitloom-review-archive-'))

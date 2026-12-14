@@ -9,6 +9,7 @@ export interface FireCtx {
   projectRoot?: string | null
   repo: string | null
   event: TriggerEvent
+  commitSha?: string
   toast?: ToastFn
 }
 
@@ -23,12 +24,12 @@ export function fireAfterRunSuccess(opts: GitSuccessCtx & { label: string }): vo
   if (event) notifyGitSuccess(event, opts)
 }
 
-export async function fireEventRules({ projectId, projectRoot, repo, event, toast }: FireCtx): Promise<void> {
+export async function fireEventRules({ projectId, projectRoot, repo, event, commitSha, toast }: FireCtx): Promise<void> {
   if (!repo) return
   const rules = rulesForEvent(loadRules(projectId).rules, event)
   if (!rules.length) return
   try {
-    await window.api.eventRunsEnqueue({ projectId, projectRoot, repo, event, rules, eventId: crypto.randomUUID() })
+    await window.api.eventRunsEnqueue({ projectId, projectRoot, repo, event, commitSha, rules, eventId: crypto.randomUUID() })
   } catch (error) {
     toast?.('err', '无法将事件动作加入队列：' + (error instanceof Error ? error.message : String(error)))
   }

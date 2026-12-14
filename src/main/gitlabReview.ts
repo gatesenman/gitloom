@@ -21,9 +21,8 @@ const confirmedVersion = (review: SessionVersion) =>
   review.scope.kind !== 'working' && review.scope.kind !== 'staged' && sha(review.beforeRef) && sha(review.afterRef)
 const publishing = new Set<string>()
 
-function context(forge: ForgeRemote, settings: Settings, number: number) {
-  if (forge.kind !== 'gitlab' || !Number.isSafeInteger(number) || number < 1) throw new Error('请输入有效的 GitLab MR 编号')
-  const base = new URL(settings.gitlabBaseUrl || 'https://gitlab.com')
+export function gitlabProject(forge: ForgeRemote, baseUrl: string) {
+  const base = new URL(baseUrl || 'https://gitlab.com')
   if (base.protocol !== 'https:' || base.host.toLowerCase() !== forge.host.toLowerCase() || base.username || base.password || base.search || base.hash) {
     throw new Error('设置中的 GitLab HTTPS 地址必须与仓库远端匹配')
   }
@@ -31,7 +30,12 @@ function context(forge: ForgeRemote, settings: Settings, number: number) {
   const prefix = base.pathname.replace(/^\/|\/$/g, '')
   const path = forge.owner + '/' + forge.repo
   if (prefix && !path.startsWith(prefix + '/')) throw new Error('仓库远端与 GitLab 安装路径不匹配')
-  const project = path.slice(prefix ? prefix.length + 1 : 0)
+  return { root, project: path.slice(prefix ? prefix.length + 1 : 0) }
+}
+
+function context(forge: ForgeRemote, settings: Settings, number: number) {
+  if (forge.kind !== 'gitlab' || !Number.isSafeInteger(number) || number < 1) throw new Error('请输入有效的 GitLab MR 编号')
+  const { root, project } = gitlabProject(forge, settings.gitlabBaseUrl)
   const url = root + '/' + project.split('/').map(encodeURIComponent).join('/') + '/-/merge_requests/' + number
   const api = root + '/api/v4/projects/' + encodeURIComponent(project) + '/merge_requests/' + number
   const token = settings.gitlabToken
@@ -59,19 +63,20 @@ async function findItem<T>(endpoint: string, token: string, matches: (item: T) =
   throw new Error('GitLab 返回的条目超过核对范围')
 }
 
-export async function compareGitLabReview(forge: ForgeRemote, settings: Settings, number: number, review: SessionVersion): Promise<ForgeReviewComparison> {
+export async function compareGitLabReview(forge: ForgeRemote, settings: Settings, number: number, review?: SessionVersion): Promise<ForgeReviewComparison> {
   const { api, url, token } = context(forge, settings, number)
   const mr = await request<MergeRequest>(api, token)
   const refs = mr.diff_refs
   const headSha = sha(mr.sha) ? mr.sha : sha(refs?.head_sha) ? refs.head_sha : ''
-  const mergeBaseSha = sha(refs?.base_sha) ? refs.base_sha : undefined
   const baseSha = sha(refs?.start_sha) ? refs.start_sha : ''
+  const mergeBaseSha = headSha && baseSha && refs?.head_sha === headSha && sha(refs.base_sha) ? refs.base_sha : undefined
   let version: ForgeReviewComparison['version'] = 'unverified'
-  if (confirmedVersion(review) && headSha) {
+  if (review && confirmedVersion(review) && headSha) {
     if (headSha !== review.afterRef) version = 'stale'
-    else if (baseSha && mergeBaseSha && refs?.head_sha === headSha) version = mergeBaseSha === review.beforeRef ? 'match' : 'stale'
+    else if (mergeBaseSha) version = mergeBaseSha === review.beforeRef ? 'match' : 'stale'
   }
   const result: ForgeReviewComparison = { kind: 'gitlab', number, title: mr.title, url, version, headSha, baseSha, mergeBaseSha, open: mr.state === 'opened' }
+  if (!review) return result
   const latest = mr.head_pipeline
   const pipelineUrl = url + '/pipelines'
   if (latest?.ref === 'refs/merge-requests/' + number + '/merge' && sha(latest.sha)) {

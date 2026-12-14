@@ -9,6 +9,8 @@ interface Job extends EventRunRecord {
   projectRoot?: string | null
 }
 
+type ActionResult = Omit<RuleLastRun, 'at'> & Pick<Job, 'reviewSessionId'>
+
 const pending = (run: EventRunRecord) => run.status === 'queued' || run.status === 'running'
 const LIMIT = 100
 
@@ -19,7 +21,7 @@ export class EventRuns {
 
   constructor(
     private readonly file: string,
-    private readonly execute: (job: Job) => Promise<Omit<RuleLastRun, 'at'>>,
+    private readonly execute: (job: Job) => Promise<ActionResult>,
     private readonly changed: (projectId: string, run?: EventRunRecord) => void
   ) {
     this.ready = this.load()
@@ -63,17 +65,20 @@ export class EventRuns {
     await wikiQueue(this.file, async () => {
       if (!req.projectId || !req.repo || !req.eventId || req.eventId.length > 180) return
       const rules = rulesForEvent(normalizeState({ rules: req.rules }).rules, req.event)
+      const original = req.retryOf ? this.jobs.find((job) => job.id === req.retryOf) : undefined
+      const commitSha = req.retryOf ? original?.commitSha : req.commitSha
       const staged = new Map<string, Job>()
       for (const rule of rules) {
         const id = createHash('sha256').update(JSON.stringify([req.projectId, req.repo, req.event, req.retryOf ?? req.eventId, rule.id, rule.action])).digest('hex')
         if (this.jobs.some((job) => job.id === id)) continue
         if (req.retryOf) {
-          const original = this.jobs.find((job) => job.id === req.retryOf)
           if (original && (original.status !== 'err' || original.projectId !== req.projectId || original.repo !== req.repo ||
             original.ruleId !== rule.id || original.event !== req.event || original.action !== rule.action)) continue
+          if (!original && rule.action === 'review') continue
         }
         staged.set(id, { id, projectId: req.projectId, projectRoot: req.projectRoot, repo: req.repo,
           event: req.event, action: rule.action, ruleId: rule.id, ruleName: rule.name, retryOf: req.retryOf,
+          commitSha: typeof commitSha === 'string' && /^[a-f0-9]{40}$/.test(commitSha) ? commitSha : undefined,
           status: 'queued', at: Date.now() })
       }
       if (!staged.size) return
@@ -93,7 +98,7 @@ export class EventRuns {
     })
   }
 
-  private async update(job: Job, result: Pick<Job, 'status' | 'message'>): Promise<Job> {
+  private async update(job: Job, result: Pick<Job, 'status' | 'message' | 'reviewSessionId'>): Promise<Job> {
     const updated = { ...job, ...result }
     await this.save(this.jobs.map((item) => item.id === job.id ? updated : item))
     this.changed(job.projectId, updated)
@@ -118,7 +123,7 @@ export class EventRuns {
         return next ? this.update(next, { status: 'running' }) : undefined
       })
       if (!job) return
-      let result: Omit<RuleLastRun, 'at'>
+      let result: ActionResult
       try { result = await this.execute(job) }
       catch (error) { result = { status: 'err', message: error instanceof Error ? error.message : String(error) } }
       await wikiQueue(this.file, () => this.update(job, result))

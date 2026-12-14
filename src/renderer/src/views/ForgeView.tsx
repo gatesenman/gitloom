@@ -1,9 +1,38 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import type { ForgeIssue, ForgePR, ForgeRemote } from '@shared/types'
+import type { ForgeReviewLookup } from '@shared/review'
 import { useApp } from '../state'
 import { app, errMsg } from '../api'
 import { Icon } from '../components/Icon'
 import { Empty, Spinner, useDialog, useToast } from '../components/ui'
+
+function PullReviewLinks({ repo, number }: { repo: string; number: number }) {
+  const { openReview } = useApp()
+  const [result, setResult] = useState<ForgeReviewLookup>()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const lookup = async () => {
+    setBusy(true)
+    setResult(undefined)
+    setError('')
+    try { setResult(await window.api.forgeFindReviews(repo, number)) }
+    catch (e) { setError(errMsg(e)) }
+    finally { setBusy(false) }
+  }
+  return <div className="row gap small" style={{ flexWrap: 'wrap', padding: '4px 12px 8px' }}>
+    <button type="button" className="btn btn-xs" disabled={busy} onClick={() => void lookup()}>
+      {busy ? '核对中…' : result ? '重新核对本地审阅' : '查找本地审阅'}
+    </button>
+    {error && <span role="alert">{error}</span>}
+    {result && !result.sessions.length && <span role="status">
+      {result.mergeBaseSha ? '没有与当前远端基线及 HEAD 一致的审阅' : '无法核对远端差异基线'}
+    </span>}
+    {result?.sessions.map((session) => <button key={session.id} type="button" className="btn btn-xs"
+      onClick={() => openReview(repo, session.id)}>
+      打开审阅 · {new Date(session.createdAt).toLocaleString()}
+    </button>)}
+  </div>
+}
 
 export default function ForgeView() {
   const { active, run, settings, saveSettings, setView } = useApp()
@@ -112,7 +141,8 @@ export default function ForgeView() {
         <div className="forge-list">
           {!prs.length && !busy && <Empty icon="pr" title="没有打开的 PR/MR" />}
           {prs.map((p) => (
-            <a key={p.id} className="forge-row" href={p.url} onClick={(e) => { e.preventDefault(); window.api.openExternal(p.url) }}>
+            <div key={p.id}>
+            <a className="forge-row" href={p.url} onClick={(e) => { e.preventDefault(); window.api.openExternal(p.url) }}>
               <Icon name="pr" size={16} />
               <div className="flex1">
                 <div><b>#{p.number}</b> {p.title} {p.draft && <span className="kind-tag">草稿</span>}</div>
@@ -120,6 +150,8 @@ export default function ForgeView() {
               </div>
               <span className={`ci-badge ci-${p.ci ?? 'neutral'}`} title="CI">{p.ci === 'success' ? '✓' : p.ci === 'failure' ? '✗' : p.ci === 'pending' ? '…' : '—'}</span>
             </a>
+            <PullReviewLinks key={JSON.stringify([active, p.id, p.updatedAt])} repo={active} number={p.number} />
+            </div>
           ))}
         </div>
       )}

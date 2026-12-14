@@ -1,6 +1,7 @@
 // GitHub + GitLab REST helpers. Tokens come from settings (encrypted at rest).
 import type { ForgeIssue, ForgeKind, ForgePR, ForgeRemote, ForgeSettings } from '../shared/types'
 import { createHash } from 'node:crypto'
+import { gitlabProject } from './gitlabReview'
 import type { ReviewCommentPreview, ReviewCommentRequest, GitHubReviewComparison, ReviewSession, ReviewSessionSummary } from '../shared/review'
 
 function parseRemoteUrl(url: string): ForgeRemote | null {
@@ -58,6 +59,8 @@ async function gh(token: string, path: string, init: RequestInit = {}, host = 'a
 async function gl(token: string, path: string, init: RequestInit = {}, base = 'https://gitlab.com'): Promise<unknown> {
   if (!token) throw new Error('未配置 GitLab Token（设置 → Forge）')
   const r = await fetch(`${base.replace(/\/$/, '')}/api/v4${path}`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
     ...init,
     headers: {
       'PRIVATE-TOKEN': token,
@@ -101,8 +104,8 @@ export async function listPRs(forge: ForgeRemote, settings: ForgeSettings): Prom
     }
     return prs
   }
-  const project = encodeURIComponent(`${forge.owner}/${forge.repo}`)
-  const data = await gl(settings.gitlabToken, `/projects/${project}/merge_requests?state=opened&per_page=30`, {}, settings.gitlabBaseUrl) as Array<Record<string, unknown>>
+  const { project, root } = gitlabProject(forge, settings.gitlabBaseUrl)
+  const data = await gl(settings.gitlabToken, `/projects/${encodeURIComponent(project)}/merge_requests?state=opened&per_page=30`, {}, root) as Array<Record<string, unknown>>
   return data.map((p) => ({
     id: p.id as number, number: p.iid as number, title: p.title as string, state: p.state as string,
     url: p.web_url as string, author: (p.author as { username: string })?.username ?? '',
@@ -123,10 +126,10 @@ export async function createPR(forge: ForgeRemote, settings: ForgeSettings, inpu
       draft: !!p.draft, updatedAt: p.updated_at as string
     }
   }
-  const project = encodeURIComponent(`${forge.owner}/${forge.repo}`)
-  const p = await gl(settings.gitlabToken, `/projects/${project}/merge_requests`, {
+  const { project, root } = gitlabProject(forge, settings.gitlabBaseUrl)
+  const p = await gl(settings.gitlabToken, `/projects/${encodeURIComponent(project)}/merge_requests`, {
     method: 'POST', body: JSON.stringify({ title: input.title, description: input.body ?? '', source_branch: input.head, target_branch: input.base, draft: !!input.draft })
-  }, settings.gitlabBaseUrl) as Record<string, unknown>
+  }, root) as Record<string, unknown>
   return {
     id: p.id as number, number: p.iid as number, title: p.title as string, state: p.state as string,
     url: p.web_url as string, author: (p.author as { username: string })?.username ?? '',
@@ -143,8 +146,8 @@ export async function listIssues(forge: ForgeRemote, settings: ForgeSettings): P
       labels: ((i.labels as Array<{ name: string }>) ?? []).map((l) => l.name), updatedAt: i.updated_at as string
     }))
   }
-  const project = encodeURIComponent(`${forge.owner}/${forge.repo}`)
-  const data = await gl(settings.gitlabToken, `/projects/${project}/issues?state=opened&per_page=30`, {}, settings.gitlabBaseUrl) as Array<Record<string, unknown>>
+  const { project, root } = gitlabProject(forge, settings.gitlabBaseUrl)
+  const data = await gl(settings.gitlabToken, `/projects/${encodeURIComponent(project)}/issues?state=opened&per_page=30`, {}, root) as Array<Record<string, unknown>>
   return data.map((i) => ({
     id: i.id as number, number: i.iid as number, title: i.title as string, state: i.state as string,
     url: i.web_url as string, author: (i.author as { username: string })?.username ?? '',
@@ -180,28 +183,28 @@ async function githubMergeBase(token: string, repoPath: string, baseSha: string,
 
 export async function compareGitHubReview(
   forge: ForgeRemote, token: string, number: number,
-  review: Pick<ReviewSessionSummary, 'scope' | 'beforeRef' | 'afterRef'>
+  review?: Pick<ReviewSessionSummary, 'scope' | 'beforeRef' | 'afterRef'>
 ): Promise<GitHubReviewComparison> {
   const { repoPath, pullPath } = githubPullPath(forge, number)
-  const { baseSha, headSha, title } = await githubPull(token, pullPath)
+  const { baseSha, headSha, title, state } = await githubPull(token, pullPath)
 
-  const committed = review.scope.kind !== 'working' && review.scope.kind !== 'staged' &&
+  const committed = review && review.scope.kind !== 'working' && review.scope.kind !== 'staged' &&
     githubSha(review.beforeRef) && githubSha(review.afterRef)
-  const comparison = committed && review.afterRef === headSha
+  const comparison = (!review || (committed && review.afterRef === headSha))
     ? githubMergeBase(token, repoPath, baseSha, headSha).catch(() => undefined)
     : Promise.resolve(undefined)
   const [mergeBaseSha, checks] = await Promise.all([
     comparison,
-    gh(token, `${repoPath}/commits/${headSha}/check-runs?per_page=100&filter=latest`).then((data) => {
+    review && gh(token, `${repoPath}/commits/${headSha}/check-runs?per_page=100&filter=latest`).then((data) => {
       const result = data as { total_count: number; check_runs: NonNullable<GitHubReviewComparison['checks']>['items'] } | null
       if (!result || !Array.isArray(result.check_runs) || !Number.isSafeInteger(result.total_count)) return undefined
       return { total: result.total_count, items: result.check_runs.map(({ id, name, status, conclusion }) => ({ id, name, status, conclusion })) }
     }).catch(() => undefined)
   ])
-  const version = !committed ? 'unverified' : review.afterRef !== headSha ? 'stale'
+  const version = !review || !committed ? 'unverified' : review.afterRef !== headSha ? 'stale'
     : !mergeBaseSha ? 'unverified' : review.beforeRef === mergeBaseSha ? 'match' : 'stale'
   return { number, title, url: `https://github.com/${forge.owner}/${forge.repo}/pull/${number}`,
-    headSha, baseSha, mergeBaseSha, version, checks }
+    headSha, baseSha, mergeBaseSha, version, checks, open: state === undefined ? undefined : state === 'open' }
 }
 
 async function findGitHubItem<T>(token: string, endpoint: string, matches: (item: T) => boolean, maxPages: number) {

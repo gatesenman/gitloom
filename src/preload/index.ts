@@ -44,6 +44,7 @@ const api = {
   aiChat: (messages: unknown[], repo?: string, reqId?: string) => ipcRenderer.invoke('ai:chat', messages, repo, reqId),
   forgeDetect: (repo: string) => ipcRenderer.invoke('forge:detect', repo),
   forgeCompareReview: (repo: string, sessionId: string, number: number) => ipcRenderer.invoke('forge:compareReview', repo, sessionId, number) as Promise<import('../shared/review').ForgeReviewComparison>,
+  forgeFindReviews: (repo: string, number: number) => ipcRenderer.invoke('forge:findReviews', repo, number) as Promise<import('../shared/review').ForgeReviewLookup>,
   forgePreviewComment: (repo: string, req: import('../shared/review').ReviewCommentRequest) => ipcRenderer.invoke('forge:previewComment', repo, req) as Promise<import('../shared/review').ReviewCommentPreview>,
   forgePublishComment: (repo: string, req: import('../shared/review').ReviewCommentRequest, key: string) => ipcRenderer.invoke('forge:publishComment', repo, req, key) as Promise<{ url: string }>,
   forgePRs: (repo: string) => ipcRenderer.invoke('forge:prs', repo),

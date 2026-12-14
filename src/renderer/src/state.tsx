@@ -59,6 +59,8 @@ interface Ctx {
   tick: number
   view: View
   setView: (v: View) => void
+  reviewLink: { repo: string; id: string } | null
+  openReview: (repo: string, id: string) => void
   busy: string | null
   run: <T>(label: string, fn: () => Promise<T>, okText?: string, targetRepo?: string) => Promise<T | undefined>
   theme: 'dark' | 'light'
@@ -92,6 +94,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<RepoStatus | null>(null)
   const [tick, setTick] = useState(0)
   const [view, setViewState] = useState<View>('changes')
+  const [reviewLink, setReviewLink] = useState<Ctx['reviewLink']>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [scan, setScan] = useState<ScanProgress | null>(null)
   const [scope, setScope] = useState<string | null>(null)
@@ -162,7 +165,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (p) setRecent((r) => [p, ...r.filter((x) => x !== p)].slice(0, 12))
   }, [])
 
-  const setView = useCallback((v: View) => { setViewState(v); if (!isWorkspaceView(v)) setScope(null) }, [])
+  const setView = useCallback((v: View) => {
+    setViewState(v)
+    if (!isWorkspaceView(v)) setScope(null)
+    if (v !== 'summary') setReviewLink(null)
+  }, [])
+  const openReview = useCallback((repo: string, id: string) => {
+    if (repo !== activeRef.current) setActive(repo)
+    setReviewLink({ repo, id })
+    setView('summary')
+  }, [setActive, setView])
 
   const mergeSummary = useCallback((list: RepoSummary[]) => setSummaries((s) => { const n = { ...s }; for (const x of list) if (x) n[x.path] = x; return n }), [])
   // perf milestones (no-op unless GITLOOM_PERF): first tree with repos, first time every repo has a status summary
@@ -397,6 +409,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         projectId: target?.id,
         projectRoot: target?.root,
         repo,
+        commitSha: label === '提交' && typeof r === 'string' ? r : undefined,
         toast
       })
       return r
@@ -432,10 +445,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<Ctx>(() => ({
     settings, saveSettings, preset, density, setDensity, setPreset, resetPreset, projects, project, setActiveProject, addProject, removeProject, renameProject, rescan, scan, cancelScan,
     repos, projectRepos, hideRepo, unhideRepo, pinned, togglePin, movePinned, recent, summaries, refreshSummaries, scope, setScope,
-    sidebarMode, setSidebarMode, active, setActive, addRepos, removeRepo, status, refresh, refreshAll, tick, view, setView, busy, run, theme
+    sidebarMode, setSidebarMode, active, setActive, addRepos, removeRepo, status, refresh, refreshAll, tick, view, setView, reviewLink, openReview, busy, run, theme
   }), [settings, saveSettings, preset, density, setDensity, setPreset, resetPreset, projects, project, setActiveProject, addProject, removeProject, renameProject, rescan, scan, cancelScan,
     repos, projectRepos, hideRepo, unhideRepo, pinned, togglePin, movePinned, recent, summaries, refreshSummaries, scope,
-    sidebarMode, setSidebarMode, active, setActive, addRepos, removeRepo, status, refresh, refreshAll, tick, view, setView, busy, run, theme])
+    sidebarMode, setSidebarMode, active, setActive, addRepos, removeRepo, status, refresh, refreshAll, tick, view, setView, reviewLink, openReview, busy, run, theme])
 
   return <C.Provider value={value}>{children}</C.Provider>
 }

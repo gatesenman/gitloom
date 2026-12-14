@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { detectForge } from '../src/main/forge'
+import { detectForge, listPRs } from '../src/main/forge'
 import { compareGitLabReview, previewGitLabComment, publishGitLabComment } from '../src/main/gitlabReview'
 import type { ReviewFinding, ReviewSession } from '../src/shared/review'
 
@@ -58,6 +58,7 @@ it('compares the GitLab diff refs and selects a pipeline for the reviewed head',
   })
   mr.diff_refs.head_sha = before
   expect((await compareGitLabReview(forge, settings, 42, session)).version).toBe('unverified')
+  expect((await compareGitLabReview(forge, settings, 42)).mergeBaseSha).toBeUndefined()
   mr.sha = before
   expect((await compareGitLabReview(forge, settings, 42, session)).version).toBe('stale')
 })
@@ -97,4 +98,12 @@ it('refuses to send a GitLab token to another host', async () => {
   const { fetch } = mockGitLab()
   await expect(compareGitLabReview(forge, { ...settings, gitlabBaseUrl: 'https://other.example.com' }, 42, session)).rejects.toThrow('匹配')
   expect(fetch).not.toHaveBeenCalled()
+})
+
+it('uses the same self-hosted project path in the MR list and review lookup', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json([{ id: 1, iid: 42, title: 'Change' }]))
+  vi.stubGlobal('fetch', fetch)
+  expect(await listPRs(forge, { ...settings, githubToken: '' })).toMatchObject([{ number: 42, title: 'Change' }])
+  const path = mrPath.slice(0, mrPath.lastIndexOf('/'))
+  expect(fetch).toHaveBeenCalledWith(path + '?state=opened&per_page=30', expect.objectContaining({ redirect: 'error' }))
 })

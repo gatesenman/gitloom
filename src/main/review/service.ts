@@ -61,8 +61,8 @@ function messages(input: ReviewInputPackage): ChatMessage[] {
   ]
 }
 
-function summary({ id, snapshotKey, scope, createdAt, beforeRef, afterRef }: ReviewSessionSummary): ReviewSessionSummary {
-  return { id, snapshotKey, scope, createdAt, beforeRef, afterRef }
+function summary({ id, snapshotKey, scope, createdAt, beforeRef, afterRef, origin }: ReviewSessionSummary): ReviewSessionSummary {
+  return { id, snapshotKey, scope, createdAt, beforeRef, afterRef, origin }
 }
 
 const errors: Partial<Record<AIError['kind'], string>> = {
@@ -238,6 +238,18 @@ export class ReviewService {
     return req.snapshotId !== undefined ? this.prepare(req) : this.record(req.repo, req.sessionId)
   }
 
+  async createCommitDraft(repo: string, sha: string, snapshotId: () => Promise<string>): Promise<ReviewSessionSummary> {
+    const records = await this.archive(repo)
+    const existing = [...records.values()].find(({ session }) => session.origin === 'commit-rule' && session.afterRef === sha)
+    if (existing) return summary(existing.session)
+    const record = await this.prepare({ repo, snapshotId: await snapshotId(), includeRules: false }, true)
+    if (record.session.scope.kind !== 'commit' || record.session.afterRef !== sha) throw new Error('审阅草稿与触发提交不一致')
+    record.session.origin = 'commit-rule'
+    await this.persist(repo, record)
+    records.set(record.session.id, record)
+    return summary(record.session)
+  }
+
   async exportPackage(req: ReviewTarget, parent: string): Promise<{ path: string; session: ReviewSession }> {
     const record = await this.target(req)
     const dir = await fs.mkdtemp(join(parent, 'GitLoom-review-'))
@@ -306,7 +318,18 @@ export class ReviewService {
     })
     const selected = [...modelRoutes, ...await Promise.all(nativeIds.map((id) => this.nativeRoute(id, this.pack(cliPack[id]))))]
     const records = await this.archive(req.repo)
-    const record = await this.prepare(req, nativeIds.length > 0)
+    let record: ArchivedReview
+    if (req.snapshotId !== undefined) {
+      record = await this.prepare(req, nativeIds.length > 0)
+    } else {
+      const draft = await this.record(req.repo, req.sessionId)
+      if (draft.session.origin !== 'commit-rule') throw new Error('所选会话并非提交规则创建的草稿')
+      const { session, patches, tree, rules } = draft
+      record = {
+        session: { ...session, id: randomUUID(), createdAt: Date.now(), origin: undefined },
+        patches, tree, rules, routes: {}, packs: {}
+      }
+    }
     record.session.runs = selected.map(({ source, adapter, cli }) => ({
       source, execution: adapter.execution, cli, status: 'running', attempts: 1, findings: [], coveredFiles: [], reusedFiles: 0, skippedFindings: 0
     }))

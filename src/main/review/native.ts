@@ -30,7 +30,7 @@ export function buildCliCommand(id: ReviewCliId, prompt: string, config: Config 
       '--ignore-rules', '--ephemeral', '--json', '-c', 'web_search="disabled"', '-c', 'features.shell_tool=false', '-c', 'features.hooks=false', '-c', 'mcp_servers={}'],
     qodercli: ['--print', '--output-format', 'json', '--permission-mode', 'plan', '--no-session-persistence', ...noTools,
       '--settings', '{"disableAllHooks":true}'],
-    zcode: ['--mode', 'plan', '--workflow-mode', 'disabled', '--no-browser-state', '--output-format', 'json', '--disallowed-tools',
+    zcode: ['--mode', 'plan', '--workflow-mode', 'disabled', '--json', '--disallowed-tools',
       'Bash,Shell,Read,Glob,Grep,Edit,Write,MultiEdit,ApplyPatch,NotebookEdit,WebSearch,WebFetch,Agent,Task,Skill,Workflow,CreateSession,SendMessage,AskUserQuestion,Browser']
   }
   let parsed: unknown = ['{default}']

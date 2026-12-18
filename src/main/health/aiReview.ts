@@ -8,10 +8,11 @@ function fid(...p: string[]): string {
 
 function parseSeverity(s: string): FindingSeverity {
   const t = s.toLowerCase()
+  // 注意：\b 在 CJK 字符旁永远不成立，「高\b」「中\b」「低\b」从未匹配过，导致「级别：高/低」全部落到 medium
   if (/critical|严重|阻断/.test(t)) return 'critical'
-  if (/high|高危|高\b|major/.test(t)) return 'high'
-  if (/medium|中危|中\b|moderate/.test(t)) return 'medium'
-  if (/low|低危|低\b|minor/.test(t)) return 'low'
+  if (/high|高危|高|major/.test(t)) return 'high'
+  if (/medium|中危|中|moderate/.test(t)) return 'medium'
+  if (/low|低危|低|minor/.test(t)) return 'low'
   if (/info|信息|建议|nit/.test(t)) return 'info'
   return 'medium'
 }

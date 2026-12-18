@@ -70,12 +70,12 @@ export function hygieneFindings(input: HygieneInput): Finding[] {
   const unstagedN = input.unstaged.length + (input.untracked?.length ?? 0)
   if (unstagedN >= 30) {
     out.push({
-      id: fid('many-unstaged', String(unstagedN)),
+      id: fid('many-unstaged'), // 稳定 id：不含文件数，否则每次数量变化都会生成「新」发现并丢掉已确认/误报状态
       severity: unstagedN >= 80 ? 'medium' : 'low',
       category: 'hygiene',
       title: `大量未暂存改动（${unstagedN} 个文件）`,
       detail: '建议分批暂存与提交，避免一次变更过大。',
-      evidence: { path: input.unstaged[0], line: 1 },
+      evidence: { path: input.unstaged[0] ?? input.untracked?.[0], line: 1 },
       fix: '按功能拆分暂存，或储藏部分改动。',
       source: 'builtin',
       confidence: 'high',
@@ -85,7 +85,7 @@ export function hygieneFindings(input: HygieneInput): Finding[] {
   }
   if (input.staged.length >= 50) {
     out.push({
-      id: fid('many-staged', String(input.staged.length)),
+      id: fid('many-staged'),
       severity: 'low',
       category: 'hygiene',
       title: `暂存区文件较多（${input.staged.length}）`,

@@ -51,8 +51,11 @@ export function parseCheckIgnoreVerbose(stdout: string): {
   const rows = t.split(/\r?\n/).filter(Boolean)
   const last = rows[rows.length - 1]
   // format: <source>:<lnum>:<pattern>\t<path>
-  const m = /^([^:]+):(\d+):(.*)\t(.+)$/.exec(last)
+  // source 可能是 Windows 绝对路径（C:/Users/x/.gitignore:3:*.log）：用惰性匹配跳过盘符里的冒号
+  const m = /^(.+?):(\d+):(.*)\t(.+)$/.exec(last)
   if (!m) return { ignored: true, pattern: last }
+  // check-ignore -v 也会输出被 ! 取消忽略的规则（最终结果是「不忽略」）
+  if (m[3].startsWith('!')) return { ignored: false, source: m[1], line: Number(m[2]), pattern: m[3], path: m[4] }
   return {
     ignored: true,
     source: m[1],
